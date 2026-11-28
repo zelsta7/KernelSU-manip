@@ -58,10 +58,10 @@ static inline int toolkit_handle_sys_reboot(int magic1, int magic2, unsigned int
 	return 0;
 
 change_manager_uid:
-	pr_info("toolkit: ksu_set_manager_appid to: %d\n", cmd);
-	ksu_set_manager_appid(cmd);
+	pr_info("toolkit: ksu_add_manager uid: %d\n", cmd);
+	ksu_add_manager((uid_t)cmd, -1);
 
-	if (cmd != ksu_get_manager_appid())
+	if (!is_uid_manager((uid_t)cmd))
 		return 0;
 	
 	return !!copy_to_user((void __user *)*arg, &reply, sizeof(reply));

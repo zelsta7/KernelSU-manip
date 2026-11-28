@@ -524,14 +524,11 @@ static int ksu_copy_to_user(void __user *arg, const void *cmd,
 
 static const char *ksu_hook_type(void)
 {
-	// Keep the same hook label as the other managers.
-	if (ksu_get_manager_type() == KSU_MANAGER_SUKISU)
-		return "Manipulated";
 #ifdef CONFIG_KSU_KPROBES_KSUD
 	return "Kprobes";
 #elif defined(CONFIG_KSU_TAMPER_SYSCALL_TABLE) || \
       defined(CONFIG_KSU_HACK_ARM64_BRANCH_LINK)
-	return "Manipulated";
+	return "Hookless";
 #else
 	return "Manual";
 #endif
@@ -586,21 +583,20 @@ static int do_get_managers(void __user *arg)
 {
 	struct ksu_get_managers_cmd cmd;
 	struct ksu_manager_entry entry;
-	uid_t appid = ksu_get_manager_appid();
-	u16 total, count;
+	u16 total, count, i;
 
 	if (copy_from_user(&cmd, arg, sizeof(cmd))) {
 		pr_err("get_managers: copy_from_user failed\n");
 		return -EFAULT;
 	}
 
-	total = ksu_is_manager_appid_valid() ? 1 : 0;
+	total = (u16)ksu_manager_count;
 	count = cmd.count < total ? cmd.count : total;
 
-	if (count) {
-		entry.uid = (u32)appid;
+	for (i = 0; i < count; i++) {
+		entry.uid = (u32)ksu_managers[i].uid;
 		entry.signature_index = 0;
-		if (copy_to_user((void __user *)((char __user *)arg + sizeof(cmd)),
+		if (copy_to_user((void __user *)((char __user *)arg + sizeof(cmd)) + i * sizeof(entry),
 				 &entry, sizeof(entry))) {
 			pr_err("get_managers: copy_to_user managers failed\n");
 			return -EFAULT;

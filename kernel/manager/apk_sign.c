@@ -422,12 +422,17 @@ void ksu_set_manager_type(enum ksu_manager_type type)
 
 enum ksu_manager_type ksu_get_manager_type(void)
 {
+	int type = ksu_manager_type_for_uid(current_uid().val);
+
+	if (type >= 0)
+		return (enum ksu_manager_type)type;
+
 	return READ_ONCE(detected_manager);
 }
 
 u32 ksu_get_manager_version(void)
 {
-	switch (READ_ONCE(detected_manager)) {
+	switch (ksu_get_manager_type()) {
 	case KSU_MANAGER_KSUN:
 		return KSU_KSUN_VERSION;
 	case KSU_MANAGER_BKSU:
@@ -446,7 +451,7 @@ u32 ksu_get_manager_version(void)
 
 const char *ksu_get_manager_version_tag(void)
 {
-	switch (READ_ONCE(detected_manager)) {
+	switch (ksu_get_manager_type()) {
 	case KSU_MANAGER_KSUN:
 		return KSU_KSUN_TAG;
 	case KSU_MANAGER_BKSU:
@@ -465,7 +470,7 @@ const char *ksu_get_manager_version_tag(void)
 
 const char *ksu_get_manager_version_full(void)
 {
-	switch (READ_ONCE(detected_manager)) {
+	switch (ksu_get_manager_type()) {
 	case KSU_MANAGER_KSUN:
 		return KSU_KSUN_VERSION_FULL;
 	case KSU_MANAGER_BKSU:
