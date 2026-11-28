@@ -31,6 +31,14 @@ KSU_KSUN_VERSION := $(shell echo $$(($(KSU_VERSION) + $(KSU_KSUN_OFFSET))))
 KSU_KSUN_TAG := v3.4.2
 KSU_KSUN_VERSION_FULL := $(KSU_KSUN_TAG)-$(KSU_KSUN_VERSION)
 
+# Highest UAPI level each manager fork understands. The kernel itself speaks
+# KERNEL_SU_UAPI_VERSION, but a manager built against an older UAPI shows
+# "manager too low / kernel too low" warnings, so report the level that fork
+# was built with. Offsets live next to the version offsets above.
+KSU_KSUN_UAPI := 5
+KSU_BKSU_UAPI := 6
+KSU_KAZESU_UAPI := 7
+
 # BakaSU
 KSU_BKSU_VERSION := $(shell echo $$(($(KSU_VERSION) + $(KSU_BKSU_OFFSET))))
 KSU_BKSU_TAG := v4.2.0-rc3
@@ -54,6 +62,8 @@ KSU_SUKISU_VERSION_FULL := $(KSU_SUKISU_TAG)-$(KSU_SUKISU_VERSION)
 ccflags-y += -DKSU_VERSION=$(KSU_VERSION) -DKSU_VERSION_TAG=\"$(KSU_VERSION_TAG)\" \
                 -DKSU_VERSION_FULL=\"$(KSU_VERSION_FULL)\" \
                 -DKSU_KSUN_VERSION=$(KSU_KSUN_VERSION) -DKSU_KSUN_TAG=\"$(KSU_KSUN_TAG)\" \
+                -DKSU_KSUN_UAPI=$(KSU_KSUN_UAPI) -DKSU_BKSU_UAPI=$(KSU_BKSU_UAPI) \
+                -DKSU_KAZESU_UAPI=$(KSU_KAZESU_UAPI) \
                 -DKSU_KSUN_VERSION_FULL=\"$(KSU_KSUN_VERSION_FULL)\" \
                 -DKSU_BKSU_VERSION=$(KSU_BKSU_VERSION) -DKSU_BKSU_TAG=\"$(KSU_BKSU_TAG)\" \
                 -DKSU_BKSU_VERSION_FULL=\"$(KSU_BKSU_VERSION_FULL)\" \
