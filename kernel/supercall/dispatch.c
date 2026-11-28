@@ -26,6 +26,36 @@ static int do_grant_root(void __user *arg)
 	return ret;
 }
 
+#ifndef KSU_KSUN_UAPI
+#define KSU_KSUN_UAPI KERNEL_SU_UAPI_VERSION
+#endif
+#ifndef KSU_BKSU_UAPI
+#define KSU_BKSU_UAPI KERNEL_SU_UAPI_VERSION
+#endif
+#ifndef KSU_KAZESU_UAPI
+#define KSU_KAZESU_UAPI KERNEL_SU_UAPI_VERSION
+#endif
+
+/*
+ * Report the UAPI level of the manager that is asking, not the kernel's own.
+ * A manager built against an older UAPI cannot use newer supercalls and its UI
+ * warns that "the manager version is too low". Telling it the level it was
+ * built with keeps every fork quiet while the kernel keeps full functionality.
+ */
+static __u32 ksu_manager_uapi_version(void)
+{
+	switch (ksu_get_manager_type()) {
+	case KSU_MANAGER_KSUN:
+		return KSU_KSUN_UAPI;
+	case KSU_MANAGER_BKSU:
+		return KSU_BKSU_UAPI;
+	case KSU_MANAGER_KAZESU:
+		return KSU_KAZESU_UAPI;
+	default:
+		return KERNEL_SU_UAPI_VERSION;
+	}
+}
+
 static int do_get_info(void __user *arg)
 {
 	struct ksu_get_info_cmd cmd = { .version = ksu_get_manager_version(), .flags = 0 };
@@ -50,7 +80,7 @@ static int do_get_info(void __user *arg)
 #endif
 	cmd.flags |= KSU_GET_INFO_FLAG_HOOK_READY;
 	cmd.features = KSU_FEATURE_MAX;
-	cmd.uapi_version = KERNEL_SU_UAPI_VERSION;
+	cmd.uapi_version = ksu_manager_uapi_version();
 
 	if (ksuver_override)
 		cmd.version = ksuver_override;
