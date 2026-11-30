@@ -25,11 +25,7 @@ int ksu_pending_count;
 #define is_finasu_apk(tgt) extra_manager_apk(tgt, "me.yuki.fina")
 #define is_kazesu_apk(tgt) extra_manager_apk(tgt, "com.kazesu.manager")
 #define is_sukisu_apk(tgt) extra_manager_apk(tgt, "com.sukisu.nova")
-#define test_extra_pkgs(tgt) \
-	(is_kowsu_apk(tgt) || is_midorisu_apk(tgt) || \
-	 is_ksun_apk(tgt) || is_bksu_apk(tgt) || \
-	 is_mambosu_apk(tgt) || is_finasu_apk(tgt) || \
-	 is_sukisu_apk(tgt))
+#define test_extra_pkgs(tgt) (is_kazesu_apk(tgt))
 
 #define SYSTEM_PACKAGES_LIST_PATH "/data/system/packages.list"
 
