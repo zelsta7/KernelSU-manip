@@ -813,6 +813,9 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
 				1);
 	}
 
+#ifdef CONFIG_KSU_SUSFS
+	susfs_add_sus_type(type_name, type->value);
+#endif // #ifdef CONFIG_KSU_SUSFS
 	return true;
 
 #elif defined(KSU_TYPE_VAL_TO_STRUCT_ARRAY)
@@ -861,6 +864,9 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
 				1);
 	}
 
+#ifdef CONFIG_KSU_SUSFS
+	susfs_add_sus_type(type_name, type->value);
+#endif // #ifdef CONFIG_KSU_SUSFS
 	return true;
 
 #elif defined(CONFIG_IS_HW_HISI)
@@ -912,6 +918,9 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
 				1);
 	}
 
+#ifdef CONFIG_KSU_SUSFS
+	susfs_add_sus_type(type_name, type->value);
+#endif // #ifdef CONFIG_KSU_SUSFS
 	return true;
 #else
 	// flex_array is not extensible, we need to create a new bigger one instead
