@@ -69,8 +69,36 @@ static bool read_length_prefixed_end(struct file *fp, loff_t *pos, loff_t contai
 	return true;
 }
 
-static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, unsigned expected_size,
-						const char *expected_sha256)
+struct ksu_manager_certificate {
+	unsigned int size;
+	const char *sha256;
+	enum ksu_manager_type type;
+};
+
+static const struct ksu_manager_certificate manager_certificates[] = {
+	// dummy.keystore
+	{ 0x363, "4359c171f32543394cbc23ef908c4bb94cad7c8087002ba164c8230948c21549", KSU_MANAGER_XXSU },
+	// tiann/KernelSU
+	{ EXPECTED_SIZE, EXPECTED_HASH, KSU_MANAGER_XXSU },
+	// KOWX712/KernelSU
+	{ 0x375, "484fcba6e6c43b1fb09700633bf2fb4758f13cb0b2f4457b80d075084b26c588", KSU_MANAGER_XXSU },
+	// midori01/KernelSU
+	{ 0x368, "b9ee6759de4794f954883458b722b97ae6527cb7709a051db9a2348c0eea1e42", KSU_MANAGER_XXSU },
+	// KernelSU-Next/KernelSU-Next
+	{ 0x3e6, "79e590113c4c4c0c222978e413a5faa801666957b1212a328e46c00c69821bf7", KSU_MANAGER_KSUN },
+	// RapliVx/KernelSU (MamboSU)
+	{ 0x384, "a9462b8b98ea1ca7901b0cbdcebfaa35f0aa95e51b01d66e6b6d2c81b97746d8", KSU_MANAGER_XXSU },
+	// Baka-SU/BakaSU (ReSukiSU release signing key)
+	{ 0x377, "d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64", KSU_MANAGER_BKSU },
+	// LyraVoid/FinaSU
+	{ 0x2cc, "2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458", KSU_MANAGER_FINASU },
+	// KazeSU/KazeSU
+	{ 0x51c, "d91ed440459ff575f9bbdb0b294f8d679b1591a37538aafcf1d0073da5dbe968", KSU_MANAGER_KAZESU },
+	// SukiSU-Ultra/SukiSU-Nova
+	{ 0x35c, "947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef", KSU_MANAGER_SUKISU },
+};
+
+static enum ksu_manager_type check_block(struct file *fp, loff_t *pos, loff_t block_end)
 {
 	loff_t signers_end, signer_end, signed_data_end, digests_end, certificates_end;
 	u32 certificate_size;
@@ -80,45 +108,51 @@ static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, unsigned
 		!read_length_prefixed_end(fp, pos, signers_end, &signer_end) ||
 		!read_length_prefixed_end(fp, pos, signer_end, &signed_data_end) ||
 		!read_length_prefixed_end(fp, pos, signed_data_end, &digests_end))
-		return false;
+		return KSU_MANAGER_UNKNOWN;
+
+	// Android validates every signer. Only single-signer manager APKs are trusted.
+	if (signer_end != signers_end || signers_end != block_end)
+		return KSU_MANAGER_UNKNOWN;
 
 	*pos = digests_end;
 	if (!read_length_prefixed_end(fp, pos, signed_data_end, &certificates_end) ||
 		!read_exact(fp, &certificate_size, sizeof(certificate_size), pos, certificates_end))
-		return false;
+		return KSU_MANAGER_UNKNOWN;
 
 	if (certificate_size > INT_MAX || certificate_size > (u64)(certificates_end - *pos))
-		return false;
+		return KSU_MANAGER_UNKNOWN;
 
 #define CERT_MAX_LENGTH 2048
-	if (certificate_size != expected_size)
-		return false;
-
 	if (certificate_size > CERT_MAX_LENGTH) {
 		pr_info("cert length overlimit\n");
-		return false;
+		return KSU_MANAGER_UNKNOWN;
 	}
 
 	char *memory __offstack(CERT_MAX_LENGTH + SHA256_DIGEST_SIZE + SHA256_DIGEST_SIZE * 2 + 1);
 	char *cert = memory;
 	if (!read_exact(fp, cert, certificate_size, pos, certificates_end))
-		return false;
+		return KSU_MANAGER_UNKNOWN;
 
 	unsigned char *digest = cert + CERT_MAX_LENGTH;
 	if (ksu_sha256(cert, certificate_size, digest)) {
 		pr_info("sha256 error\n");
-		return false;
+		return KSU_MANAGER_UNKNOWN;
 	}
 
 	char *hash_str = digest + SHA256_DIGEST_SIZE;
 	hash_str[SHA256_DIGEST_SIZE * 2] = '\0';
 
 	bin2hex(hash_str, digest, SHA256_DIGEST_SIZE);
-	pr_info("sha256: %s, expected: %s\n", hash_str, expected_sha256);
-	return strcmp(expected_sha256, hash_str) == 0;
+	for (size_t i = 0; i < ARRAY_SIZE(manager_certificates); i++) {
+		const struct ksu_manager_certificate *certificate = &manager_certificates[i];
+
+		if (certificate_size == certificate->size && !strcmp(certificate->sha256, hash_str))
+			return certificate->type;
+	}
+	return KSU_MANAGER_UNKNOWN;
 }
 
-static __always_inline bool check_v2_signature(char *path, unsigned expected_size, const char *expected_sha256)
+static enum ksu_manager_type check_v2_signature(char *path)
 {
 	unsigned char buffer[0x10] = { 0 };
 	u32 cd_offset, cd_size;
@@ -127,14 +161,14 @@ static __always_inline bool check_v2_signature(char *path, unsigned expected_siz
 
 	loff_t pos, pairs_end, file_size, eocd_offset;
 
-	bool v2_signing_valid = false;
+	enum ksu_manager_type manager_type = KSU_MANAGER_UNKNOWN;
 	int v2_signing_blocks = 0;
 
 	int i;
 
 	struct path kpath;
 	if (kern_path(path, 0, &kpath))
-		return false;
+		return KSU_MANAGER_UNKNOWN;
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0) 
 	if (inode_is_locked(kpath.dentry->d_inode))
@@ -144,7 +178,7 @@ static __always_inline bool check_v2_signature(char *path, unsigned expected_siz
 	{
 		pr_info("%s: inode is locked for %s\n", __func__, path);
 		path_put(&kpath);
-		return false;
+		return KSU_MANAGER_UNKNOWN;
 	}
 
 	path_put(&kpath);
@@ -152,7 +186,7 @@ static __always_inline bool check_v2_signature(char *path, unsigned expected_siz
 	struct file *fp = ksu_filp_open_nonotify(path, O_RDONLY | O_NOATIME);
 	if (IS_ERR(fp)) {
 		pr_err("open %s error.\n", path);
-		return false;
+		return KSU_MANAGER_UNKNOWN;
 	}
 
 	file_size = vfs_llseek(fp, 0, SEEK_END);
@@ -240,7 +274,7 @@ static __always_inline bool check_v2_signature(char *path, unsigned expected_siz
 
 		if (id == 0x7109871au) {
 			v2_signing_blocks++;
-			v2_signing_valid = check_block(fp, &pos, pair_end, expected_size, expected_sha256);
+			manager_type = check_block(fp, &pos, pair_end);
 		} else if (id != 0x42726577u) { // APK verity padding
 			// https://cs.android.com/android/platform/superproject/+/android-latest-release:tools/apksig/src/main/java/com/android/apksig/internal/apk/ApkSigningBlockUtils.java;l=102;drc=ebe4dfd4fd6550c949a6c7c2427484bf5e96500b
 #ifdef CONFIG_KSU_DEBUG
@@ -255,17 +289,17 @@ static __always_inline bool check_v2_signature(char *path, unsigned expected_siz
 #ifdef CONFIG_KSU_DEBUG
 		pr_err("Unexpected v2 signature count: %d\n", v2_signing_blocks);
 #endif
-		v2_signing_valid = false;
+		manager_type = KSU_MANAGER_UNKNOWN;
 	}
 
 	goto clean;
 
 invalid:
-	v2_signing_valid = false;
+	manager_type = KSU_MANAGER_UNKNOWN;
 clean:
 	filp_close(fp, 0);
 
-	return v2_signing_valid;
+	return manager_type;
 }
 
 #ifdef CONFIG_KSU_DEBUG
@@ -321,47 +355,7 @@ static enum ksu_manager_type detected_manager = KSU_MANAGER_UNKNOWN;
 
 enum ksu_manager_type ksu_detect_manager_apk(char *path)
 {
-	// dummy.keystore
-	if (check_v2_signature(path, 0x363, "4359c171f32543394cbc23ef908c4bb94cad7c8087002ba164c8230948c21549"))
-		return KSU_MANAGER_XXSU;
-
-	// kernelsu official
-	if (check_v2_signature(path, EXPECTED_SIZE, EXPECTED_HASH))
-		return KSU_MANAGER_XXSU;
-
-	// KOWX712/KernelSU
-	if (check_v2_signature(path, 0x375, "484fcba6e6c43b1fb09700633bf2fb4758f13cb0b2f4457b80d075084b26c588"))
-		return KSU_MANAGER_XXSU;
-
-	// midori01/KernelSU
-	if (check_v2_signature(path, 0x0368, "b9ee6759de4794f954883458b722b97ae6527cb7709a051db9a2348c0eea1e42"))
-		return KSU_MANAGER_XXSU;
-
-	// rifsxd/KernelSU-Next
-	if (check_v2_signature(path, 0x3e6, "79e590113c4c4c0c222978e413a5faa801666957b1212a328e46c00c69821bf7"))
-		return KSU_MANAGER_KSUN;
-
-	// RapliVx/KernelSU (MamboSU)
-	if (check_v2_signature(path, 0x384, "a9462b8b98ea1ca7901b0cbdcebfaa35f0aa95e51b01d66e6b6d2c81b97746d8"))
-		return KSU_MANAGER_XXSU;
-
-	// Baka-SU/BakaSU
-	if (check_v2_signature(path, 0x377, "d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64"))
-		return KSU_MANAGER_BKSU;
-
-	// LyraVoid/FinaSU
-	if (check_v2_signature(path, 0x2cc, "2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458"))
-		return KSU_MANAGER_FINASU;
-
-	// KazeSU/KazeSU
-	if (check_v2_signature(path, 0x51c, "d91ed440459ff575f9bbdb0b294f8d679b1591a37538aafcf1d0073da5dbe968"))
-		return KSU_MANAGER_KAZESU;
-
-	// SukiSU-Ultra/SukiSU-Nova
-	if (check_v2_signature(path, 0x35c, "947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef"))
-		return KSU_MANAGER_SUKISU;
-
-	return KSU_MANAGER_UNKNOWN;
+	return check_v2_signature(path);
 }
 
 #include "../include/ksu.h"
