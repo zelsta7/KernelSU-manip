@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Exercise the actual kernel manager parser with official APKs and bad inputs."""
+import json
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+APK_DIR = Path(sys.argv[1])
+source = (ROOT / 'kernel/manager/apk_sign.c').read_text()
+parser = source[source.index('static bool read_exact('):source.index('\n#ifdef CONFIG_KSU_DEBUG\n\nint ksu_debug_manager_appid')]
+identity = (ROOT / 'kernel/manager/apk_sign.h').read_text()
+enum = re.search(r'enum ksu_manager_type \{.*?\};', identity, re.S)[0]
+makefile = (ROOT / 'kernel/Makefile').read_text()
+cert_size = re.search(r'^KSU_EXPECTED_SIZE := (.*)$', makefile, re.M)[1]
+cert_hash = re.search(r'^KSU_EXPECTED_HASH := (.*)$', makefile, re.M)[1]
+prelude = r'''
+#define _GNU_SOURCE
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <limits.h>
+#include <fcntl.h>
+#include <sys/types.h>
+#include <unistd.h>
+#include <openssl/sha.h>
+typedef uint32_t u32;
+typedef uint64_t u64;
+#define KERNEL_VERSION(a,b,c) (((a)<<16)|((b)<<8)|(c))
+#define LINUX_VERSION_CODE KERNEL_VERSION(4,19,325)
+#define SHA256_DIGEST_SIZE 32
+#define __offstack(size) = __builtin_alloca(size)
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
+#define pr_info(...) ((void)0)
+#define pr_err(...) ((void)0)
+#define IS_ERR(p) (!(p))
+struct file { int fd; };
+struct fake_dentry { void *d_inode; };
+struct path { struct fake_dentry *dentry; };
+static unsigned int opens, hashes;
+static int kern_path(const char *s, int flags, struct path *p) {
+    static struct fake_dentry d;
+    p->dentry = &d;
+    return access(s, R_OK);
+}
+static bool inode_is_locked(void *p) { return false; }
+static void path_put(struct path *p) {}
+static struct file *ksu_filp_open_nonotify(const char *s, int flags) {
+    struct file *p = malloc(sizeof(*p));
+    if (!p) return NULL;
+    p->fd = open(s, O_RDONLY);
+    if (p->fd < 0) { free(p); return NULL; }
+    opens++;
+    return p;
+}
+static ssize_t kernel_read(struct file *fp, void *buf, size_t n, loff_t *pos) {
+    ssize_t got = pread(fp->fd, buf, n, *pos);
+    if (got > 0) *pos += got;
+    return got;
+}
+static loff_t vfs_llseek(struct file *p, loff_t offset, int mode) { return lseek(p->fd, offset, mode); }
+static int filp_close(struct file *p, int flags) { close(p->fd); free(p); return 0; }
+static int ksu_sha256(const unsigned char *data, unsigned int n, unsigned char *digest) {
+    hashes++;
+    return SHA256(data, n, digest) ? 0 : -1;
+}
+static char *bin2hex(char *dst, const void *src, size_t n) {
+    const unsigned char *p = src;
+    static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < n; ++i) { dst[2*i] = digits[p[i] >> 4]; dst[2*i+1] = digits[p[i] & 15]; }
+    return dst + 2*n;
+}
+'''
+main = r'''
+int main(int argc, char **argv) {
+    for (int i = 1; i + 1 < argc; i += 2) {
+        opens = hashes = 0;
+        int expected = atoi(argv[i]);
+        int got = check_v2_signature(argv[i+1]);
+        if (got != expected || (expected && (opens != 1 || hashes != 1))) {
+            fprintf(stderr, "%s: expected %d, got %d, opens=%u hashes=%u\n", argv[i+1], expected, got, opens, hashes);
+            return 1;
+        }
+    }
+    return 0;
+}
+'''
+
+def blocks(data):
+    eocd = data.rfind(b'PK\x05\x06')
+    cd = struct.unpack_from('<I', data, eocd + 16)[0]
+    size = struct.unpack_from('<Q', data, cd - 24)[0]
+    begin = cd - size - 8
+    at = begin + 8
+    pairs = []
+    while at < cd - 24:
+        length, kind = struct.unpack_from('<QI', data, at)
+        pairs.append((kind, data[at+12:at+8+length]))
+        at += 8 + length
+    return begin, cd, eocd, pairs
+
+def rebuild(data, pairs):
+    begin, cd, eocd, _ = blocks(data)
+    contents = b''.join(struct.pack('<QI', len(val) + 4, kind) + val for kind, val in pairs)
+    size = len(contents) + 24
+    signing = struct.pack('<Q', size) + contents + struct.pack('<Q', size) + b'APK Sig Block 42'
+    result = bytearray(data[:begin] + signing + data[cd:])
+    delta = len(result) - len(data)
+    struct.pack_into('<I', result, eocd + delta + 16, cd + delta)
+    return result
+
+with tempfile.TemporaryDirectory(prefix='manager-apks-', dir='/tmp/opencode') as temporary:
+    temp = Path(temporary)
+    program = prelude + '\n' + enum + '\n'
+    program += f'#define EXPECTED_SIZE {cert_size}\n#define EXPECTED_HASH "{cert_hash}"\n'
+    (temp / 'parser.c').write_text(program + parser + main)
+    subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-O1', '-g', '-fsanitize=address,undefined',
+                    '-fno-omit-frame-pointer', str(temp / 'parser.c'), '-lcrypto', '-o', str(temp / 'parser')], check=True)
+    cases = []
+    for name, expected in [('KernelSU_v*.apk', 6), ('KernelSU_Next_v*.apk', 1), ('ReSukiSU_*.apk', 2)]:
+        files = sorted(APK_DIR.glob(name))
+        assert files, name
+        cases.extend((path.name, expected, path) for path in files)
+    data = next(APK_DIR.glob('ReSukiSU_*.apk')).read_bytes()
+    begin, cd, eocd, pairs = blocks(data)
+    v2 = pairs[0][1]
+    mutations = {
+        'empty': b'', 'short-header': b'PK\x03\x04', 'truncated-eocd': data[:-1],
+        'missing-v2': rebuild(data, pairs[1:]),
+        'duplicate-v2': rebuild(data, [pairs[0], pairs[0], *pairs[1:]]),
+        'unknown-block': rebuild(data, [(0x12345678, b'x'), *pairs]),
+        'v3-block': rebuild(data, [(0xf05368c0, b'x'), *pairs]),
+    }
+    changed = bytearray(v2)
+    # A second signer must not be silently ignored.
+    signer_len = struct.unpack_from('<I', changed)[0]
+    changed += b'\0\0\0\0'
+    struct.pack_into('<I', changed, 0, signer_len + 4)
+    mutations['multiple-signers'] = rebuild(data, [(pairs[0][0], changed), *pairs[1:]])
+    for label, offset, payload in [
+        ('bad-header-size', begin, b'\xff'*8),
+        ('short-pair', begin+8, struct.pack('<Q', 3)),
+        ('huge-pair', begin+8, b'\xff'*8),
+        ('truncated-signers', begin+20, b'\xff'*4),
+        ('bad-block-magic', cd-1, b'x'),
+        ('zip64-locator', eocd-20, b'PK\x06\x07'),
+    ]:
+        changed = bytearray(data); changed[offset:offset+len(payload)] = payload
+        mutations[label] = changed
+    # Change one byte of the trusted certificate, keeping all lengths valid.
+    changed = bytearray(v2)
+    signed = 12
+    digests_len = struct.unpack_from('<I', changed, signed)[0]
+    certificate = signed + 4 + digests_len + 8
+    changed[certificate + 20] ^= 1
+    mutations['unknown-certificate'] = rebuild(data, [(pairs[0][0], changed), *pairs[1:]])
+    for name, contents in mutations.items():
+        path = temp / (name + '.apk'); path.write_bytes(contents)
+        cases.append((name, 0, path))
+    subprocess.run([str(temp / 'parser'), *(arg for _, expected, path in cases for arg in [str(expected), str(path)])], check=True, timeout=30)
+    print(json.dumps({'passed': True, 'cases': [{'name': name, 'expected_manager': expected} for name, expected, _ in cases],
+                      'sanitizers': ['address', 'undefined'], 'official_apk_single_open_and_hash': True}, indent=2))
