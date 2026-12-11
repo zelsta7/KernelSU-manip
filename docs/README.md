@@ -1,73 +1,121 @@
-<!-- XXKSU-SYNC:START -->
-> [!NOTE]
-> **xxKSU, kept on top of [tiann/KernelSU](https://github.com/tiann/KernelSU) the way backslashxx did.** This branch is tiann/KernelSU `main` (its commits unchanged, with their own authors) plus backslashxx's xxKSU commits rebased on top. Every day the [Sync xxKSU](.github/workflows/sync-xxksu.yml) workflow:
->
-> 1. rebases the xxKSU commits onto the newest tiann/KernelSU `main` (each commit keeps its author);
-> 2. applies new kernel-side xxKSU changes that backslashxx publishes in [ximi-mojito/android_kernel_xiaomi_mojito](https://github.com/ximi-mojito/android_kernel_xiaomi_mojito/tree/personal) (`drivers/kernelsu`), credited to him. Each mojito state is kept on the [`mojito-kernelsu`](https://github.com/Najip/xxKSU/tree/mojito-kernelsu) branch;
-> 3. builds the manager and publishes a [release](https://github.com/Najip/xxKSU/releases).
->
-> A conflict stops that part and opens an issue. Because of the rebase, commit IDs on this branch change whenever tiann/KernelSU moves; each release tag keeps its exact commit. backslashxx's last commit from the removed `backslashxx/KernelSU` (`9a02a5c1`) is on the [`final`](https://github.com/Najip/xxKSU/tree/final) branch.
-<!-- XXKSU-SYNC:END -->
+## *xxKSU*
 
-**English** | [Español](README_ES.md) | [简体中文](README_CN.md) | [繁體中文](README_TW.md) | [日本語](README_JP.md) | [한국어](README_KR.md) | [Polski](README_PL.md) | [Português (Brasil)](README_PT-BR.md) | [Türkçe](README_TR.md) | [Русский](README_RU.md) | [Tiếng Việt](README_VI.md) | [Indonesia](README_ID.md) | [עברית](README_IW.md) | [हिंदी](README_IN.md) | [Italiano](README_IT.md)
+KernelSU driver tree used by the **selene** (Redmi 10, mt6769) kernel.
 
-# KernelSU
+Fork of [KernelSU](https://github.com/tiann/KernelSU) carrying the
+[Backslashxx/BakaSU](https://github.com/Baka-SU/BakaSU) kernel-side improvements plus
+multi-manager support, so one kernel image accepts several manager APKs.
 
-<img src="https://kernelsu.org/logo.png" style="width: 96px;" alt="logo">
+<p align="center">
+  <a href="https://github.com/zelsta7/KernelSU-manip">
+    <img src="https://img.shields.io/badge/GitHub-KernelSU--manip-181717?style=flat&logo=github&logoColor=white" />
+  </a>
+</p>
 
-A kernel-based root solution for Android devices.
+---
 
-[![Latest release](https://img.shields.io/github/v/release/tiann/KernelSU?label=Release&logo=github)](https://github.com/tiann/KernelSU/releases/latest)
-[![Weblate](https://img.shields.io/badge/Localization-Weblate-teal?logo=weblate)](https://hosted.weblate.org/engage/kernelsu)
-[![Channel](https://img.shields.io/badge/Follow-Telegram-blue.svg?logo=telegram)](https://t.me/KernelSU)
-[![License: GPL v2](https://img.shields.io/badge/License-GPL%20v2-orange.svg?logo=gnu)](https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html)
-[![GitHub License](https://img.shields.io/github/license/tiann/KernelSU?logo=gnu)](/LICENSE)
+## 🔧 Integration
 
-## Features
+Run this from the root of your kernel source:
 
-1. Kernel-based `su` and root access management.
-2. Module system based on [metamodules](https://kernelsu.org/guide/metamodule.html): Pluggable infrastructure for systemless modifications.
-3. [App Profile](https://kernelsu.org/guide/app-profile.html): Lock up the root power in a cage.
+```sh
+curl -LSs "https://raw.githubusercontent.com/zelsta7/KernelSU-manip/refs/heads/main/kernel/setup.sh" | sh -s main
+```
 
-## Compatibility state
+This clones the driver tree next to your kernel source (`../KernelSU`), symlinks it to
+`drivers/kernelsu` and adds the `Makefile` / `Kconfig` entries. The kernel tree itself
+stays clean.
 
-KernelSU officially supports Android GKI 2.0 devices (kernel 5.10+). Older kernels (4.14+) are also supported, but the kernel will need to be built manually.
+Other invocations:
 
-With this, WSA, ChromeOS, and container-based Android are all supported.
+```sh
+sh setup.sh                 # update to the latest main
+sh setup.sh kazesu          # KazeSU-only tree (UAPI 7)
+sh setup.sh <commit-or-tag> # pin a specific revision
+sh setup.sh --cleanup       # revert everything
+```
 
-Currently, the `arm64-v8a` and `x86_64` architectures are supported.
+---
 
-> [!CAUTION]
-> Recent kernel versions have implemented a breaking change causing KernelSU to fail and potentially trigger a kernel panic on `x86_64`! Check the website for more info!
+## 🌿 Branches
 
-## Usage
+| branch | purpose | managers accepted |
+|---|---|---|
+| `main` | universal build | KernelSU, KernelSU-Next, BakaSU/ReSukiSU |
+| `kazesu` | KazeSU only | KazeSU (UAPI 7) |
 
-- [Installation](https://kernelsu.org/guide/installation.html)
-- [How to build](https://kernelsu.org/guide/how-to-build.html)
-- [Official website](https://kernelsu.org/)
+Both branches are the same tree; `kazesu` only narrows which manager is crowned as the
+root manager.
 
-## Translation
+---
 
-To help translate KernelSU, we no longer accept translation contributions via Weblate. All translations are now handled using LLMs.
+## ✅ Supported managers
 
-If you would like to add support for a new language, feel free to open a PR. Please note that modifications to existing English and Chinese translations are not accepted.
+Pick one, whichever you like. Do **not** use spoofed versions — the kernel reports each
+fork's own UAPI level, and a spoofed manager will show bogus compatibility warnings.
 
-## Discussion
+| manager | UAPI reported | version reported |
+|---|---|---|
+| [KernelSU](https://github.com/tiann/KernelSU) | 6 | `v3.3.1-32748` |
+| [KernelSU-Next](https://github.com/KernelSU-Next/KernelSU-Next) | 5 | `v3.4.2-33355` |
+| [BakaSU / ReSukiSU](https://github.com/Baka-SU/BakaSU) | 6 | `v4.2.0-rc3-35307-backslashxx` |
+| [KazeSU](https://github.com/KazeKSU/KernelSU) | 7 | `v1.0.1-35056` (on `kazesu`) |
+| [FinaSU](https://github.com/FinaSU/KernelSU) | — | `v1.7.0-33291` |
+| [SukiSU](https://github.com/SukiSU-Ultra/SukiSU-Ultra) | — | `v3.0.0-35091` |
 
-- Telegram: [@KernelSU](https://t.me/KernelSU)
+Versions are computed as `KSU_VERSION + <fork>_OFFSET` in `kernel/Makefile`, so bumping
+the KernelSU base moves every fork together. Change an individual `*_OFFSET` only when
+that fork releases a build that needs a different number.
 
-## Security
+The December 11, 2026 [upstream audit](upstream-20261211.md) records source
+revisions, released APKs, signing certificates and API compatibility limits.
 
-For information on reporting security vulnerabilities in KernelSU, see [SECURITY.md](/SECURITY.md).
+---
 
-## License
+## ⚙️ Requirements
 
-- Files under the `kernel` and `uapi` directories are [GPL-2.0-only](https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html). The `uapi` headers additionally carry the [Linux-syscall-note](https://spdx.org/licenses/Linux-syscall-note.html), so userspace programs may include them.
-- All other parts except the `kernel` and `uapi` directories are [GPL-3.0-or-later](https://www.gnu.org/licenses/gpl-3.0.html).
+Before building your kernel:
+
+- Remove all other hook implementations (to avoid conflicts)
+- Enable one of:
+
+```config
+CONFIG_KSU=y
+CONFIG_KSU_TAMPER_SYSCALL_TABLE=y
+```
+
+```config
+CONFIG_KSU=y
+# CONFIG_KSU_TAMPER_SYSCALL_TABLE is not set
+CONFIG_KSU_HACK_ARM64_BRANCH_LINK=y
+```
+
+Both map to hook type **Hookless**. For kprobes-based hooking use
+`CONFIG_KSU_KPROBES_KSUD=y` instead.
+
+- Disable:
+
+```config
+# CONFIG_KPROBES is not set
+```
+
+- Optional: implant the latest SUSFS into your kernel source
+
+```config
+CONFIG_KSU_SUSFS=y
+```
+
+---
+
+## 📝 Integration notes
+
+- Recommended to use a clean kernel source
+- Do not mix with other hooking methods
+- The driver tree is built as a single unit (`kernel/ksu.o`), not per-file objects
+- Always perform a full rebuild after changing configs
 
 ## Credits
 
-- [Kernel-Assisted Superuser](https://git.zx2c4.com/kernel-assisted-superuser/about/): The KernelSU idea.
-- [Magisk](https://github.com/topjohnwu/Magisk): The powerful root tool.
-- [genuine](https://github.com/brevent/genuine/): APK v2 signature validation.
-- [Diamorphine](https://github.com/m0nad/Diamorphine): Some rootkit skills.
+- [tiann/KernelSU](https://github.com/tiann/KernelSU) — base project
+- [backslashxx](https://github.com/backslashxx) / [Baka-SU](https://github.com/Baka-SU/BakaSU) — kernel-side improvements
+- [manipvlator](https://github.com/manipvlator) — tree this fork was cut from
