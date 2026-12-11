@@ -56,9 +56,9 @@ fork's own UAPI level, and a spoofed manager will show bogus compatibility warni
 
 | manager | UAPI reported | version reported |
 |---|---|---|
-| [KernelSU](https://github.com/tiann/KernelSU) | `KERNEL_SU_UAPI_VERSION` | `v3.3.1-32744` |
+| [KernelSU](https://github.com/tiann/KernelSU) | 6 | `v3.3.1-32748` |
 | [KernelSU-Next](https://github.com/KernelSU-Next/KernelSU-Next) | 5 | `v3.4.2-33355` |
-| [BakaSU / ReSukiSU](https://github.com/Baka-SU/BakaSU) | 6 | `v4.2.0-rc3-35292-backslashxx` |
+| [BakaSU / ReSukiSU](https://github.com/Baka-SU/BakaSU) | 6 | `v4.2.0-rc3-35307-backslashxx` |
 | [KazeSU](https://github.com/KazeKSU/KernelSU) | 7 | `v1.0.1-35056` (on `kazesu`) |
 | [FinaSU](https://github.com/FinaSU/KernelSU) | — | `v1.7.0-33291` |
 | [SukiSU](https://github.com/SukiSU-Ultra/SukiSU-Ultra) | — | `v3.0.0-35091` |
@@ -66,6 +66,9 @@ fork's own UAPI level, and a spoofed manager will show bogus compatibility warni
 Versions are computed as `KSU_VERSION + <fork>_OFFSET` in `kernel/Makefile`, so bumping
 the KernelSU base moves every fork together. Change an individual `*_OFFSET` only when
 that fork releases a build that needs a different number.
+
+The December 11, 2026 [upstream audit](upstream-20261211.md) records source
+revisions, released APKs, signing certificates and API compatibility limits.
 
 ---
 
