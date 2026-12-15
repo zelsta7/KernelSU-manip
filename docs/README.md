@@ -58,7 +58,7 @@ fork's own UAPI level, and a spoofed manager will show bogus compatibility warni
 |---|---|---|
 | [KernelSU](https://github.com/tiann/KernelSU) | 6 | `v3.3.1-32748` |
 | [KernelSU-Next](https://github.com/KernelSU-Next/KernelSU-Next) | 5 | `v3.4.2-33355` |
-| [BakaSU / ReSukiSU](https://github.com/Baka-SU/BakaSU) | 6 | `v4.2.0-rc3-35307-backslashxx` |
+| [BakaSU / ReSukiSU](https://github.com/Baka-SU/BakaSU) | 6 | `v4.2.0-rc3-35309-backslashxx` |
 | [KazeSU](https://github.com/KazeKSU/KernelSU) | 7 | `v1.0.1-35056` (on `kazesu`) |
 | [FinaSU](https://github.com/FinaSU/KernelSU) | — | `v1.7.0-33291` |
 | [SukiSU](https://github.com/SukiSU-Ultra/SukiSU-Ultra) | — | `v3.0.0-35091` |
