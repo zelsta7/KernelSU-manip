@@ -54,6 +54,7 @@ struct fake_inode {struct super_block*i_sb;};
 struct file {const char*data;size_t length;int kind;struct fake_inode*f_inode;};
 static const char*packages="me.weishu.kernelsu 10001 0 /data/user/0/me.weishu.kernelsu default\n";
 static int fail_open,fail_read,fail_iterate,apk_status=1,custom_package,empty_directory;
+static const char*manager_dir="me.weishu.kernelsu-test";
 static bool allocation_during_iterate;
 static struct super_block sb={0xf2f52010};static struct fake_inode inode={&sb};
 static struct file package_file,directory_file;
@@ -61,13 +62,17 @@ static struct file*filp_open(const char*p,int flags,int mode){if(fail_open)retur
 static struct file*ksu_filp_open_nonotify(const char*p,int flags){if(fail_open==2)return ERR_PTR(-EIO);directory_file=(struct file){NULL,0,!strcmp(p,"/data/app")?1:2,&inode};return &directory_file;}
 static ssize_t kernel_read(struct file*f,void*b,size_t n,loff_t*p){if(fail_read&&*p>=fail_read)return -EIO;if(*p>=f->length)return 0;if(n>f->length-*p)n=f->length-*p;memcpy(b,f->data+*p,n);*p+=n;return n;}
 static int filp_close(struct file*f,void*flags){return 0;}
-static int iterate_dir(struct file*f,struct dir_context*c){if(fail_iterate)return -EIO;if(empty_directory)return 0;const char*n=f->kind==1?(custom_package?"example.custom.manager-test":"me.weishu.kernelsu-test"):"base.apk";if(allocation_during_iterate)fail_allocation=1;int ret=c->actor(c,n,strlen(n),0,0,f->kind==1?DT_DIR:DT_REG);fail_allocation=0;(void)ret;return 0;}
+static int iterate_dir(struct file*f,struct dir_context*c){if(fail_iterate)return -EIO;if(empty_directory)return 0;const char*n=f->kind==1?(custom_package?"example.custom.manager-test":manager_dir):"base.apk";if(allocation_during_iterate)fail_allocation=1;int ret=c->actor(c,n,strlen(n),0,0,f->kind==1?DT_DIR:DT_REG);fail_allocation=0;(void)ret;return 0;}
 static int is_manager_apk(char*p,u8*i){*i=1;return apk_status;}
 static void ksu_prune_allowlist(bool(*valid)(uid_t,char*,void*),void*p){prunes++;}
 /* ACTUAL_TRACKER */
 static void reset(void){packages="me.weishu.kernelsu 10001 0 /data/user/0/me.weishu.kernelsu default\n";fail_open=fail_read=fail_iterate=fail_allocation=0;apk_status=1;empty_directory=custom_package=0;allocation_during_iterate=false;ksu_manager_count=1;pending_count=commits=prunes=0;assert(!live_allocations);}
 static void preserved(void){throne_tracker_fn(0);assert(ksu_manager_count==1&&!commits&&!prunes&&!live_allocations);}
 int main(void){
+ reset();manager_dir="com.resukisu.resukisu-release";packages="com.resukisu.resukisu 10002 0 /data/user/0/com.resukisu.resukisu default\n";
+ throne_tracker_fn(0);assert(ksu_manager_count==1&&commits==1&&prunes==1&&!live_allocations);
+ reset();packages="com.resukisu.resukisu 10002 0\n";apk_status=0;throne_tracker_fn(0);assert(!ksu_manager_count&&commits==1);
+ manager_dir="me.weishu.kernelsu-test";
  reset();throne_tracker_fn(0);assert(ksu_manager_count==1&&commits==1&&prunes==1&&!live_allocations);
  reset();fail_read=20;preserved();reset();packages="me.weishu.kernelsu 10001\nmalformed\n";preserved();
  reset();packages="me.weishu.kernelsu invalid 0\n";preserved();reset();packages="me.weishu.kernelsu 10001";preserved();

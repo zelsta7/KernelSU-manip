@@ -212,6 +212,10 @@ static void test_dynamic(void){
  assert(ksu_handle_dynamic_manager(&c)==-EINVAL);c.hash[63]='a';c.operation=3;
  assert(!ksu_handle_dynamic_manager(&c));assert(scans==1&&scan_flags==4);
  assert(!is_supported_manager_package("example.custom.manager"));assert(is_supported_manager_package("com.resukisu.resukisu"));
+ assert(is_supported_manager_package("com.resukisu.resukisu.dev"));
+ /* Baka35341 keeps its applicationId; its org.bakasu JNI namespace is not one. */
+ assert(!is_supported_manager_package("org.bakasu.bakasu"));
+ assert(!is_supported_manager_package("com.resukisu.resukisu.evil"));
  char digest[65];memset(digest,'a',64);digest[64]=0;u8 index=0;
  assert(ksu_match_dynamic_manager(768,digest,&index)&&index==255);assert(!ksu_match_dynamic_manager(769,digest,&index));
  ksu_add_manager_with_signature(10001,1,1);ksu_add_manager_with_signature(10002,0,255);

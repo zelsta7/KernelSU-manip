@@ -40,10 +40,22 @@ are not relaxed by this integration.
 
 ## Manager/source availability
 
-Locally inspected signed APKs: official KernelSU 32767 returns UAPI 7; Next
-33355 returns 5; Baka 35309 returns 6. Their APK manifests use
-`me.weishu.kernelsu`, `com.rifsxd.ksunext`, `com.resukisu.resukisu` respectively.
-The latter two APKs are recognition tests only, not compatible UAPI 7 clients.
+Locally inspected signed APKs: official KernelSU 32767 and latest BakaSU v1.0.0
+35341 return UAPI **7**. Baka35341's actual manifest applicationId is
+`com.resukisu.resukisu`, matching the release tag's default applicationId and
+the existing exact package filter. `org.bakasu.bakasu` is its code/JNI namespace,
+not this APK's package identity. No new package or certificate was added.
+The actual APK SHA-256 is
+`5c6bcda2f965bdefbdbb80ed4e9ebe0999c8619985beef4aee1c37bc4932a8da`;
+release source tag v1.0.0 is `5a0e8dd6cbfe62690d8060a3c3e98d35fe686eac`.
+It passes the unchanged actual APK parser as built-in Baka signature index 0.
+The configured backend tag/version labels remain unchanged, not upgraded merely
+to match a manager UI. Live pointer-only GETLIST stays unsupported as above.
+
+Older Next33355 returns 5; Baka35309 returns 6. They remain recognition tests,
+not compatible UAPI-7 clients. **Next API-5 compatibility is deferred by user
+decision**; no per-family API-5 selector is retained. Kaze is a separate review,
+not a claim established by this Baka check.
 No manager was rebuilt, re-signed or installed for this kernel correction.
 
 Available source references with matching UAPI 7 headers:
@@ -52,7 +64,8 @@ Available source references with matching UAPI 7 headers:
 - Next: `637c18ba359ea6e63bb7d32e1876853513dc447c`;
 - Baka: `fa2d5e6d9b12ad1afea5e3c36463aca3ef6b42cd`.
 
-Source-header compatibility does not supply an officially signed release APK.
+The latest Baka release now supplies the authenticated API-7 APK noted above.
+Source-header compatibility alone does not supply an officially signed APK.
 Use an authenticated, verified exact-7 release when available, or keep the
 release gate open. A locally built/re-signed app is not automatically trusted
 by the existing production certificate policy. Do not change trust policy or

@@ -42,16 +42,18 @@ sh setup.sh --cleanup       # revert everything
 
 ## 🌿 Source selection
 
-This UAPI 7 development tree supports only the three signed manager families
-below. Other branches and historical tags can implement different contracts.
+The current release validation targets official KernelSU 32767 and BakaSU 35341.
+Next API-5 compatibility is deferred by user decision. Kaze compatibility is a
+separate review, not established by this Baka package check.
+Other branches and historical tags can implement different contracts.
 Neither a branch name nor a displayed version proves a copied kernel directory
 contains the selected revision. See [UAPI 7 integration](uapi7-integration.md).
 
 ---
 
-## ✅ Supported managers
+## ✅ Manager contract and release evidence
 
-The implemented API is **7** for all three families. A certificate match is not
+The implemented API remains **7**. A certificate match is not
 an API compatibility test. Do not suppress API mismatch checks or change APK
 version/signature checks to make older release managers appear compatible.
 
@@ -63,9 +65,17 @@ version/signature checks to make older release managers appear compatible.
 
 These inherited version labels identify the configured downstream build, not
 proof that all code or any manager APK matches that upstream revision. They do
-not override the implemented UAPI. The inspected official 32767 APK implements
-7; inspected Next 33355 and Baka 35309 APKs implement 5 and 6 respectively and
-are **not exact-7 compatible**, despite recognized certificates.
+not override the implemented UAPI. Official 32767 and latest Baka v1.0.0 **35341**
+APKs implement **7**. Baka35341's actual applicationId is still
+`com.resukisu.resukisu`, already allowed; `org.bakasu.bakasu` is its JNI/code
+namespace, not its installed package ID. Its unchanged APK passes the existing
+Baka certificate matcher. No package/certificate trust expansion or backend
+version-label bump is needed. Runtime validation remains required.
+
+Older Baka35309 implements 6; Next33355 implements 5. Neither is an exact-7
+client. Next compatibility is **deferred**, with no API-5 selector retained.
+Baka's optional live mount-list GETLIST remains deliberately unsupported;
+persistent config and add/delete/wipe operations are separate.
 
 The December 11, 2026 [upstream audit](upstream-20261211.md) is historical and
 describes a different released-manager update, not this corrected UAPI 7 tree.
