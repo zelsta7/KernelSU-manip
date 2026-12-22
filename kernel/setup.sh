@@ -24,7 +24,7 @@ Usage: $0 [--cleanup | <commit-or-tag>] [-h]
   -h, --help        Show this help.
 
 Repository: $REPO_URL
-Branch:     $REPO_BRANCH   (KernelSU / KernelSU-Next / BakaSU, UAPI 7)
+Default ref: $REPO_BRANCH (its own API; pass an explicitly verified commit)
 EOF
 }
 
@@ -40,8 +40,7 @@ initialize_variables() {
 
     DRIVER_MAKEFILE="$DRIVER_DIR/Makefile"
     DRIVER_KCONFIG="$DRIVER_DIR/Kconfig"
-    # The driver tree lives next to the kernel source, not inside it, so the
-    # kernel tree stays clean in `git status`.
+    # The clone lives inside the kernel root; the driver path is a symlink.
     SRC_PATH="$GKI_ROOT/$SRC_DIR"
 }
 
@@ -88,8 +87,7 @@ setup_kernelsu() {
         git -C "$SRC_PATH" checkout --detach "$ref" && echo "[-] Checked out $ref (detached)."
     fi
 
-    # Keep custom commits: tags in this fork point at upstream KernelSU, so a
-    # tag checkout would silently drop the multi-manager patches. Branch it is.
+    # Upstream-only tags may omit downstream patches: verify the selected ref.
     rel=$(realpath --relative-to="$DRIVER_DIR" "$SRC_PATH/kernel")
     ln -sfn "$rel" "$DRIVER_DIR/kernelsu" && echo "[+] Symlink created: drivers/kernelsu -> $rel"
 

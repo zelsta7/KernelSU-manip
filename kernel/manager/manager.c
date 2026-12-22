@@ -230,6 +230,7 @@ int ksu_handle_get_managers_cmd(struct ksu_get_managers_cmd __user *arg,
 
 	cmd->total_count = (u16)count;
 	copy_count = min_t(int, count, max_allowed);
+	cmd->count = (u16)copy_count;
 	if (copy_count &&
 	    copy_to_user(dst, entries, copy_count * sizeof(*entries)))
 		return -EFAULT;

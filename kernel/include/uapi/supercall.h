@@ -186,7 +186,11 @@ struct ksu_get_sulog_fd_cmd {
 #define KSU_UMOUNT_ADD 1 /* add entry (path + flags) */
 #define KSU_UMOUNT_DEL 2 /* delete entry, strcmp */
 
-/* Downstream add mode */
+/*
+ * Size queries return the calling task's size_t width (also for compat).
+ * GETLIST modes lack capacity/generation and return EOPNOTSUPP without copying.
+ * They must not be used as a bounded snapshot API. Wipe/add/delete are unchanged.
+ */
 #define KSU_UMOUNT_GETSIZE_LEGACY 107 /* get list size (legacy) */
 #define KSU_UMOUNT_GETLIST_LEGACY 108 /* get list (legacy) */
 #define KSU_UMOUNT_GETSIZE_NEW 200 /* get list size (new, with flags) */

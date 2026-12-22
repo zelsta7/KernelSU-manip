@@ -28,10 +28,8 @@ KSU_KSUN_VERSION := $(shell echo $$(($(KSU_VERSION) + $(KSU_KSUN_OFFSET))))
 KSU_KSUN_TAG := v3.4.2
 KSU_KSUN_VERSION_FULL := $(KSU_KSUN_TAG)-$(KSU_KSUN_VERSION)
 
-# Highest UAPI level each manager fork understands. The kernel itself speaks
-# KERNEL_SU_UAPI_VERSION, but a manager built against an older UAPI shows
-# "manager too low / kernel too low" warnings, so report the level that fork
-# was built with. Offsets live next to the version offsets above.
+# Implemented contract. Older released APKs are not made UAPI-7-compatible
+# by certificate recognition or by changing the advertised API/version.
 KSU_KSUN_UAPI := 7
 KSU_BKSU_UAPI := 7
 
@@ -57,12 +55,10 @@ $(info -- KernelSU-Next full version: $(KSU_KSUN_VERSION_FULL))
 $(info -- BakaSU tag: $(KSU_BKSU_TAG))
 $(info -- BakaSU version: $(KSU_BKSU_VERSION))
 
-ifeq ($(CONFIG_KSU_KPROBES_KSUD),y)
-KSU_HOOK_TYPE := Kprobes
-else ifeq ($(CONFIG_KSU_TAMPER_SYSCALL_TABLE),y)
-KSU_HOOK_TYPE := Hookless
+ifeq ($(CONFIG_KSU_TAMPER_SYSCALL_TABLE),y)
+KSU_HOOK_TYPE := Syscall table
 else ifeq ($(CONFIG_KSU_HACK_ARM64_BRANCH_LINK),y)
-KSU_HOOK_TYPE := Hookless
+KSU_HOOK_TYPE := ARM64 branch
 else
 KSU_HOOK_TYPE := Manual
 endif

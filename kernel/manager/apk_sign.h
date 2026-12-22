@@ -11,7 +11,8 @@ enum ksu_manager_type {
 	KSU_MANAGER_BKSU,
 };
 
-bool is_manager_apk(char *path, u8 *signature_index);
+/* 1 trusted, 0 rejected, negative errno for a scan that must be retried. */
+int is_manager_apk(char *path, u8 *signature_index);
 enum ksu_manager_type ksu_manager_type_from_signature_index(u8 signature_index);
 enum ksu_manager_type ksu_get_manager_type(void);
 u32 ksu_get_manager_version(void);

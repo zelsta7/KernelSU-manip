@@ -1,0 +1,86 @@
+# UAPI 7 integration contract (2026-12-22)
+
+The fixed-width UAPI 7 UID policy snapshot/event commands are unchanged from
+the inspected KernelSU, KernelSU-Next and BakaSU source contracts. The public
+and kernel-side headers must remain wire-identical. Permission checks, signed
+certificate identities, allowed package names and real SELinux SID/AVC checks
+are not relaxed by this integration.
+
+## Deliberate safe behavior
+
+- Mount-list modes 107/200 return the calling task's `size_t` (4 bytes for an
+  ARM32 compat task, 8 bytes for native ARM64). Overflow rejects before copying.
+- Pointer-only GETLIST modes 108/201 return `-EOPNOTSUPP` on both native and
+  compat, without writing the buffer. They carry neither capacity nor a
+  generation; a previous size query cannot bound a concurrent fetch. No new
+  meaning is assigned to flags or to an existing command. Add/delete/wipe are
+  unaffected. Callers must handle this failure; an unbounded fallback is unsafe.
+  Official UAPI-7 manager operations do not use this extension. The inspected
+  Baka UAPI-7 source does use mode201 for optional live mount-list display, so
+  that display is unsupported even with a matching API-7 manager; persistent
+  configuration and add/delete/wipe remain separate supported operations.
+- GET_MANAGERS returns actual copied entries in `count`, and the full current
+  count in `total_count`; its existing packed layout and command are unchanged.
+- A complete empty manager scan revokes removed managers. Incomplete package
+  reads, directory scans, APK I/O/crypto-service failures or inconsistent
+  package-to-UID data do not publish a partial list or prune profiles. Explicit
+  malformed/unsupported/untrusted APKs still reject. Retry on a later boot or
+  package event; preservation on I/O failure is not permission to trust a new APK.
+- Dynamic-manager commands retain the five official package-name restrictions.
+  Custom-package dynamic registration is not supported here; it must not be
+  treated as working because SET succeeds. There is no certificate bypass.
+- Hook strings describe build configuration only; this driver does not assert
+  hook-ready/tracepoint flag bits it cannot attest. Version-tag queries select
+  the caller's configured family tag. Neither strings nor hidden audit output
+  replace real credential/SELinux checks.
+  The inspected official signed API-7 manager checks its manager bit, exact API
+  and actual root availability, not HOOK_READY; clearing unproven flags does not
+  itself force that manager inactive. Real hook installation still needs runtime
+  validation.
+
+## Manager/source availability
+
+Locally inspected signed APKs: official KernelSU 32767 returns UAPI 7; Next
+33355 returns 5; Baka 35309 returns 6. Their APK manifests use
+`me.weishu.kernelsu`, `com.rifsxd.ksunext`, `com.resukisu.resukisu` respectively.
+The latter two APKs are recognition tests only, not compatible UAPI 7 clients.
+No manager was rebuilt, re-signed or installed for this kernel correction.
+
+Available source references with matching UAPI 7 headers:
+
+- official: `dc48a9d7b929957d5d0204390aaa1d4f6e37f8e6`;
+- Next: `637c18ba359ea6e63bb7d32e1876853513dc447c`;
+- Baka: `fa2d5e6d9b12ad1afea5e3c36463aca3ef6b42cd`.
+
+Source-header compatibility does not supply an officially signed release APK.
+Use an authenticated, verified exact-7 release when available, or keep the
+release gate open. A locally built/re-signed app is not automatically trusted
+by the existing production certificate policy. Do not change trust policy or
+advertised UAPI to hide this limitation.
+
+## Recommended ARM64 final variant gates
+
+All enabled variants: `CONFIG_KSU=y`, `CONFIG_SECURITY_SELINUX=y`,
+`CONFIG_KSU_TAMPER_SYSCALL_TABLE=y`, `CONFIG_KSU_LSM_SECURITY_HOOKS=y`,
+`CONFIG_KSU_ENABLE_FULL_UID_CHECKS=y`; disable KSU debug, shell-always-su,
+branch-link alternative and `KSU_DISABLE_32BIT_HOOKS`. Retain `CONFIG_COMPAT=y`
+when the Android system uses ARM32. These are recommendations, not generated
+or built final configs. Keep normal platform kernel security hardening.
+
+- KSU-only baseline and KSU-only FPSGO: `CONFIG_KSU_SUSFS=n`.
+- KSU+SUSFS: `CONFIG_KSU_SUSFS=y`, `CONFIG_THREAD_INFO_IN_TASK=y`; explicitly
+  record each selected SUSFS subfeature. Optional experimental hiding and
+  presentation features need separate testing; enabling them is not a security
+  validation. Do not enable all hiding features just for a label.
+- KSU-off baseline stays separate; it provides no enabled-KSU build evidence.
+
+For each variant, record the complete config, compiler, source manifest and
+manager/ksud hashes. Compile/link the actual imported directory; then verify
+on-device native/compat behavior, permissions, manager replacement/removal,
+snapshot events, rescue input and real policy enforcement. Never infer success
+from a hook string, claimed version, UI status or a different tree's build log.
+
+Host checks: `python3 scripts/check-uapi7.py` and
+`python3 scripts/check-manager-apks.py /path/to/apks`. These use actual extracted
+function bodies plus host shims and sanitizers; they do not prove kernel
+locking, hardware operation or device policy behavior.

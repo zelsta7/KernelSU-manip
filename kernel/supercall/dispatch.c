@@ -33,12 +33,7 @@ static int do_grant_root(void __user *arg)
 #define KSU_BKSU_UAPI KERNEL_SU_UAPI_VERSION
 #endif
 
-/*
- * Report the UAPI level of the manager that is asking, not the kernel's own.
- * A manager built against an older UAPI cannot use newer supercalls and its UI
- * warns that "the manager version is too low". Telling it the level it was
- * built with keeps every fork quiet while the kernel keeps full functionality.
- */
+/* Advertise the implemented contract, never an installed APK's older API. */
 static __u32 ksu_manager_uapi_version(void)
 {
 	switch (ksu_get_manager_type()) {
@@ -68,12 +63,7 @@ static int do_get_info(void __user *arg)
 #ifndef KSU_NO_PREINIT
 	cmd.flags |= KSU_GET_INFO_FLAG_PREINIT;
 #endif
-#ifdef CONFIG_KSU_HOOK_SUSFS_INLINE
-	cmd.flags |= KSU_GET_INFO_FLAG_HOOK_SUSFS_INLINE;
-#else
-	cmd.flags |= KSU_GET_INFO_FLAG_HOOK_TRACEPOINT;
-#endif
-	cmd.flags |= KSU_GET_INFO_FLAG_HOOK_READY;
+	/* No runtime hook-readiness attestation is implemented in this tree. */
 	cmd.features = KSU_FEATURE_MAX;
 	cmd.uapi_version = ksu_manager_uapi_version();
 
@@ -98,12 +88,6 @@ static int do_get_info_legacy(void __user *arg)
 	if (is_manager()) {
 		cmd.flags |= KSU_GET_INFO_FLAG_MANAGER;
 	}
-#ifdef CONFIG_KSU_HOOK_SUSFS_INLINE
-	cmd.flags |= KSU_GET_INFO_FLAG_HOOK_SUSFS_INLINE;
-#else
-	cmd.flags |= KSU_GET_INFO_FLAG_HOOK_TRACEPOINT;
-#endif
-	cmd.flags |= KSU_GET_INFO_FLAG_HOOK_READY;
 	cmd.features = KSU_FEATURE_MAX;
 
 	if (copy_to_user(arg, &cmd, sizeof(cmd))) {
@@ -557,11 +541,11 @@ static int ksu_copy_to_user(void __user *arg, const void *cmd,
 
 static const char *ksu_hook_type(void)
 {
-#ifdef CONFIG_KSU_KPROBES_KSUD
-	return "Kprobes";
-#elif defined(CONFIG_KSU_TAMPER_SYSCALL_TABLE) || \
-      defined(CONFIG_KSU_HACK_ARM64_BRANCH_LINK)
-	return "Hookless";
+/* Configured mechanism only; successful runtime installation is not implied. */
+#ifdef CONFIG_KSU_TAMPER_SYSCALL_TABLE
+	return "Syscall table";
+#elif defined(CONFIG_KSU_HACK_ARM64_BRANCH_LINK)
+	return "ARM64 branch";
 #else
 	return "Manual";
 #endif
@@ -571,11 +555,7 @@ static int do_get_hook_mode(void __user *arg)
 {
 	struct ksu_get_hook_mode_cmd cmd = { 0 };
 
-#ifdef CONFIG_HAVE_SYSCALL_TRACEPOINTS
-	strscpy(cmd.mode, "Tracepoint", sizeof(cmd.mode));
-#else
-	strscpy(cmd.mode, "Kprobes", sizeof(cmd.mode));
-#endif
+	strscpy(cmd.mode, ksu_hook_type(), sizeof(cmd.mode));
 
 	return ksu_copy_to_user(arg, &cmd, sizeof(cmd), "get_hook_mode");
 }
@@ -593,7 +573,7 @@ static int do_get_version_tag(void __user *arg)
 {
 	struct ksu_get_version_tag_cmd cmd = { 0 };
 
-	strscpy(cmd.tag, KERNEL_SU_VERSION_TAG, sizeof(cmd.tag));
+	strscpy(cmd.tag, ksu_get_manager_version_tag(), sizeof(cmd.tag));
 
 	return ksu_copy_to_user(arg, &cmd, sizeof(cmd), "get_version_tag");
 }
@@ -685,40 +665,45 @@ static int ksu_umount_list_getsize(struct ksu_add_try_umount_cmd *cmd, bool lega
 {
 	struct mount_entry *entry;
 	size_t size = 0;
+	int ret = 0;
+
 	if (!cmd->arg)
 		return -EFAULT;
 	down_read(&mount_list_lock);
-	list_for_each_entry(entry, &mount_list, list)
-		size += strlen(entry->umountable) + 1 + (legacy ? 0 : sizeof(unsigned int));
+	list_for_each_entry(entry, &mount_list, list) {
+		size_t len = strlen(entry->umountable) + 1 + (legacy ? 0 : sizeof(unsigned int));
+
+		if (len > SIZE_MAX - size) {
+			ret = -EOVERFLOW;
+			break;
+		}
+		size += len;
+	}
 	up_read(&mount_list_lock);
+	if (ret)
+		return ret;
+#ifdef CONFIG_COMPAT
+	if (in_compat_syscall()) {
+		__u32 compat_size = size;
+
+		if ((size_t)compat_size != size)
+			return -EOVERFLOW;
+		return copy_to_user(u64_to_user_ptr(cmd->arg), &compat_size,
+				    sizeof(compat_size)) ? -EFAULT : 0;
+	}
+#endif
 	return copy_to_user(u64_to_user_ptr(cmd->arg), &size, sizeof(size)) ? -EFAULT : 0;
 }
 
 static int ksu_umount_list_getlist(struct ksu_add_try_umount_cmd *cmd, bool legacy)
 {
-	struct mount_entry *entry;
-	char __user *dst = u64_to_user_ptr(cmd->arg);
-	int ret = 0;
-	if (!dst)
-		return -EFAULT;
-	down_read(&mount_list_lock);
-	list_for_each_entry(entry, &mount_list, list) {
-		size_t len = strlen(entry->umountable) + 1;
-		if (copy_to_user(dst, entry->umountable, len)) {
-			ret = -EFAULT;
-			break;
-		}
-		dst += len;
-		if (!legacy) {
-			if (copy_to_user(dst, &entry->flags, sizeof(entry->flags))) {
-				ret = -EFAULT;
-				break;
-			}
-			dst += sizeof(entry->flags);
-		}
-	}
-	up_read(&mount_list_lock);
-	return ret;
+	/*
+	 * Modes 108/201 carry no capacity or snapshot generation. Even a prior
+	 * GETSIZE on this fd cannot bound the caller's allocation when the list
+	 * or a shared fd changes concurrently. Do not copy an unbounded blob.
+	 * A future bounded API needs a distinct, explicitly negotiated command.
+	 */
+	return -EOPNOTSUPP;
 }
 
 static int add_try_umount(void __user *arg)

@@ -50,19 +50,28 @@ static int ksu_sha256(const unsigned char *data, unsigned int datalen, unsigned 
 	return ret;
 }
 
-static bool read_exact(struct file *fp, void *buffer, size_t size, loff_t *pos, loff_t end)
+static bool read_exact(struct file *fp, void *buffer, size_t size, loff_t *pos, loff_t end,
+		       int *error)
 {
+	ssize_t ret;
+
 	if (*pos < 0 || *pos > end || size > (size_t)(end - *pos))
 		return false;
 
-	return kernel_read(fp, buffer, size, pos) == (ssize_t)size;
+	ret = kernel_read(fp, buffer, size, pos);
+	if (ret < 0)
+		*error = ret;
+	else if (ret != (ssize_t)size)
+		*error = -EIO; /* File changed or read failed inside its known bounds. */
+	return ret == (ssize_t)size;
 }
 
-static bool read_length_prefixed_end(struct file *fp, loff_t *pos, loff_t container_end, loff_t *value_end)
+static bool read_length_prefixed_end(struct file *fp, loff_t *pos, loff_t container_end,
+				    loff_t *value_end, int *error)
 {
 	u32 length;
 
-	if (!read_exact(fp, &length, sizeof(length), pos, container_end))
+	if (!read_exact(fp, &length, sizeof(length), pos, container_end, error))
 		return false;
 	if (length > INT_MAX || length > (u64)(container_end - *pos))
 		return false;
@@ -87,16 +96,17 @@ static const struct ksu_manager_certificate manager_certificates[] = {
 	{ EXPECTED_SIZE_BAKASU, EXPECTED_HASH_BAKASU, KSU_MANAGER_BKSU, KSU_SIGNATURE_INDEX_BAKASU },
 };
 
-static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, u8 *matched_index)
+static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, u8 *matched_index,
+			int *error)
 {
 	loff_t signers_end, signer_end, signed_data_end, digests_end, certificates_end;
 	u32 certificate_size;
 
 	// v2 block: signers sequence -> first signer -> signed data -> digests
-	if (!read_length_prefixed_end(fp, pos, block_end, &signers_end) ||
-	    !read_length_prefixed_end(fp, pos, signers_end, &signer_end) ||
-	    !read_length_prefixed_end(fp, pos, signer_end, &signed_data_end) ||
-	    !read_length_prefixed_end(fp, pos, signed_data_end, &digests_end))
+	if (!read_length_prefixed_end(fp, pos, block_end, &signers_end, error) ||
+	    !read_length_prefixed_end(fp, pos, signers_end, &signer_end, error) ||
+	    !read_length_prefixed_end(fp, pos, signer_end, &signed_data_end, error) ||
+	    !read_length_prefixed_end(fp, pos, signed_data_end, &digests_end, error))
 		return false;
 
 	// Android validates every signer. Only single-signer manager APKs are trusted.
@@ -104,8 +114,8 @@ static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, u8 *matc
 		return false;
 
 	*pos = digests_end;
-	if (!read_length_prefixed_end(fp, pos, signed_data_end, &certificates_end) ||
-	    !read_exact(fp, &certificate_size, sizeof(certificate_size), pos, certificates_end))
+	if (!read_length_prefixed_end(fp, pos, signed_data_end, &certificates_end, error) ||
+	    !read_exact(fp, &certificate_size, sizeof(certificate_size), pos, certificates_end, error))
 		return false;
 
 	if (certificate_size > INT_MAX || certificate_size > (u64)(certificates_end - *pos))
@@ -119,11 +129,13 @@ static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, u8 *matc
 
 	char *memory __offstack(CERT_MAX_LENGTH + SHA256_DIGEST_SIZE + SHA256_DIGEST_SIZE * 2 + 1);
 	char *cert = memory;
-	if (!read_exact(fp, cert, certificate_size, pos, certificates_end))
+	if (!read_exact(fp, cert, certificate_size, pos, certificates_end, error))
 		return false;
 
 	unsigned char *digest = cert + CERT_MAX_LENGTH;
-	if (ksu_sha256(cert, certificate_size, digest)) {
+	int ret = ksu_sha256(cert, certificate_size, digest);
+	if (ret) {
+		*error = ret < 0 ? ret : -EIO;
 		pr_info("sha256 error\n");
 		return false;
 	}
@@ -163,23 +175,35 @@ struct zip_entry_header {
 } __attribute__((packed));
 
 // This is a necessary but not sufficient condition, but it is enough for us
-static bool has_v1_signature_file(struct file *fp)
+static bool has_v1_signature_file(struct file *fp, loff_t prefix_end, int *error)
 {
 	struct zip_entry_header header;
 	const char MANIFEST[] = "META-INF/MANIFEST.MF";
 
 	loff_t pos = 0;
 
-	while (kernel_read(fp, &header, sizeof(struct zip_entry_header), &pos) ==
-	       sizeof(struct zip_entry_header)) {
+	/* Stop at the already-known signing-block boundary, not at an I/O EOF. */
+	while (pos < prefix_end) {
+		if (prefix_end - pos < sizeof(header)) {
+			*error = -EIO;
+			return false;
+		}
+		if (!read_exact(fp, &header, sizeof(header), &pos, prefix_end, error))
+			return false;
 		if (header.signature != 0x04034b50) {
 			// ZIP magic: 'PK'
+			return false;
+		}
+		u64 remaining = (u64)header.file_name_length + header.extra_field_length +
+				header.compressed_size;
+		if (remaining > (u64)(prefix_end - pos)) {
+			*error = -EIO;
 			return false;
 		}
 		// Read the entry file name
 		if (header.file_name_length == sizeof(MANIFEST) - 1) {
 			char fileName[sizeof(MANIFEST)];
-			if (kernel_read(fp, fileName, header.file_name_length, &pos) != header.file_name_length)
+			if (!read_exact(fp, fileName, header.file_name_length, &pos, prefix_end, error))
 				return false;
 			fileName[header.file_name_length] = '\0';
 
@@ -199,14 +223,14 @@ static bool has_v1_signature_file(struct file *fp)
 	return false;
 }
 
-static bool check_v2_signature(char *path, u8 *signature_index)
+static bool check_v2_signature(char *path, u8 *signature_index, int *error)
 {
 	unsigned char buffer[0x10] = { 0 };
 	u32 cd_offset, cd_size;
 	u32 zip64_locator_magic;
 	u64 size_of_block, size_of_block_at_head;
 
-	loff_t pos, pairs_end, file_size, eocd_offset;
+	loff_t pos, pairs_end, file_size, eocd_offset, signing_block_start;
 
 	bool v2_signing_valid = false;
 	u8 matched_index = KSU_SIGNATURE_INDEX_DYNAMIC_MANAGER;
@@ -215,8 +239,11 @@ static bool check_v2_signature(char *path, u8 *signature_index)
 	int i;
 
 	struct path kpath;
-	if (kern_path(path, 0, &kpath))
+	int ret = kern_path(path, 0, &kpath);
+	if (ret) {
+		*error = ret;
 		return false;
+	}
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0)
 	if (inode_is_locked(kpath.dentry->d_inode))
@@ -226,6 +253,7 @@ static bool check_v2_signature(char *path, u8 *signature_index)
 	{
 		pr_info("%s: inode is locked for %s\n", __func__, path);
 		path_put(&kpath);
+		*error = -EAGAIN;
 		return false;
 	}
 
@@ -234,23 +262,26 @@ static bool check_v2_signature(char *path, u8 *signature_index)
 	struct file *fp = ksu_filp_open_nonotify(path, O_RDONLY | O_NOATIME);
 	if (IS_ERR(fp)) {
 		pr_err("open %s error.\n", path);
+		*error = PTR_ERR(fp);
 		return false;
 	}
 
 	file_size = vfs_llseek(fp, 0, SEEK_END);
-	if (file_size < 0)
+	if (file_size < 0) {
+		*error = file_size;
 		goto clean;
+	}
 
 	// https://en.wikipedia.org/wiki/Zip_(file_format)#End_of_central_directory_record_(EOCD)
 	for (i = 0;; ++i) {
 		unsigned short comment_size;
 		u32 magic;
 		pos = file_size - i - 2;
-		if (!read_exact(fp, &comment_size, sizeof(comment_size), &pos, file_size))
+		if (!read_exact(fp, &comment_size, sizeof(comment_size), &pos, file_size, error))
 			goto clean;
 		if (comment_size == i) {
 			pos -= 22;
-			if (!read_exact(fp, &magic, sizeof(magic), &pos, file_size))
+			if (!read_exact(fp, &magic, sizeof(magic), &pos, file_size, error))
 				goto clean;
 			if (magic == 0x06054b50) {
 				eocd_offset = pos - sizeof(magic);
@@ -266,7 +297,7 @@ static bool check_v2_signature(char *path, u8 *signature_index)
 	// reject ZIP64 before looking for a signing block
 	if (eocd_offset >= 20) {
 		pos = eocd_offset - 20;
-		if (!read_exact(fp, &zip64_locator_magic, sizeof(zip64_locator_magic), &pos, file_size))
+		if (!read_exact(fp, &zip64_locator_magic, sizeof(zip64_locator_magic), &pos, file_size, error))
 			goto clean;
 		if (zip64_locator_magic == 0x07064b50)
 			goto clean;
@@ -274,10 +305,10 @@ static bool check_v2_signature(char *path, u8 *signature_index)
 
 	pos = eocd_offset + 12;
 	// size of central directory
-	if (!read_exact(fp, &cd_size, sizeof(cd_size), &pos, file_size))
+	if (!read_exact(fp, &cd_size, sizeof(cd_size), &pos, file_size, error))
 		goto clean;
 	// offset of central directory
-	if (!read_exact(fp, &cd_offset, sizeof(cd_offset), &pos, file_size))
+	if (!read_exact(fp, &cd_offset, sizeof(cd_offset), &pos, file_size, error))
 		goto clean;
 	if ((u64)cd_offset > (u64)eocd_offset || (u64)cd_size != (u64)eocd_offset - cd_offset)
 		goto clean;
@@ -287,9 +318,9 @@ static bool check_v2_signature(char *path, u8 *signature_index)
 	pairs_end = (loff_t)cd_offset - 0x18;
 	pos = pairs_end;
 
-	if (!read_exact(fp, &size_of_block, sizeof(size_of_block), &pos, cd_offset))
+	if (!read_exact(fp, &size_of_block, sizeof(size_of_block), &pos, cd_offset, error))
 		goto clean;
-	if (!read_exact(fp, buffer, sizeof(buffer), &pos, cd_offset))
+	if (!read_exact(fp, buffer, sizeof(buffer), &pos, cd_offset, error))
 		goto clean;
 	if (memcmp((char *)buffer, "APK Sig Block 42", sizeof(buffer)))
 		goto clean;
@@ -297,8 +328,9 @@ static bool check_v2_signature(char *path, u8 *signature_index)
 	if (size_of_block < 0x18 || size_of_block > INT_MAX - 0x8 || size_of_block > (u64)cd_offset - 0x8)
 		goto clean;
 
-	pos = (loff_t)cd_offset - (loff_t)size_of_block - 0x8;
-	if (!read_exact(fp, &size_of_block_at_head, sizeof(size_of_block_at_head), &pos, pairs_end))
+	signing_block_start = (loff_t)cd_offset - (loff_t)size_of_block - 0x8;
+	pos = signing_block_start;
+	if (!read_exact(fp, &size_of_block_at_head, sizeof(size_of_block_at_head), &pos, pairs_end, error))
 		goto clean;
 	if (size_of_block_at_head != size_of_block)
 		goto clean;
@@ -311,18 +343,18 @@ static bool check_v2_signature(char *path, u8 *signature_index)
 		u64 size_of_pair;
 		loff_t pair_end;
 
-		if (!read_exact(fp, &size_of_pair, sizeof(size_of_pair), &pos, pairs_end))
+		if (!read_exact(fp, &size_of_pair, sizeof(size_of_pair), &pos, pairs_end, error))
 			goto invalid;
 		if (size_of_pair < sizeof(id) || size_of_pair > INT_MAX || size_of_pair > (u64)(pairs_end - pos))
 			goto invalid;
 
 		pair_end = pos + (loff_t)size_of_pair;
-		if (!read_exact(fp, &id, sizeof(id), &pos, pair_end))
+		if (!read_exact(fp, &id, sizeof(id), &pos, pair_end, error))
 			goto invalid;
 
 		if (id == 0x7109871au) {
 			v2_signing_blocks++;
-			v2_signing_valid = check_block(fp, &pos, pair_end, &matched_index);
+			v2_signing_valid = check_block(fp, &pos, pair_end, &matched_index, error);
 		} else if (id != 0x42726577u) { // APK verity padding
 			// https://cs.android.com/android/platform/superproject/+/android-latest-release:tools/apksig/src/main/java/com/android/apksig/internal/apk/ApkSigningBlockUtils.java;l=102;drc=ebe4dfd4fd6550c949a6c7c2427484bf5e96500b
 #ifdef CONFIG_KSU_DEBUG
@@ -340,7 +372,7 @@ static bool check_v2_signature(char *path, u8 *signature_index)
 		v2_signing_valid = false;
 	}
 
-	if (v2_signing_valid && has_v1_signature_file(fp)) {
+	if (v2_signing_valid && has_v1_signature_file(fp, signing_block_start, error)) {
 		pr_err("Unexpected v1 signature scheme found!\n");
 		goto invalid;
 	}
@@ -351,6 +383,8 @@ invalid:
 	v2_signing_valid = false;
 clean:
 	filp_close(fp, 0);
+	if (*error)
+		v2_signing_valid = false;
 
 	if (v2_signing_valid && signature_index)
 		*signature_index = matched_index;
@@ -421,9 +455,12 @@ enum ksu_manager_type ksu_manager_type_from_signature_index(u8 signature_index)
 	}
 }
 
-bool is_manager_apk(char *path, u8 *signature_index)
+int is_manager_apk(char *path, u8 *signature_index)
 {
-	return check_v2_signature(path, signature_index);
+	int error = 0;
+	bool valid = check_v2_signature(path, signature_index, &error);
+
+	return error ? error : (valid ? 1 : 0);
 }
 
 #include "../include/ksu.h"

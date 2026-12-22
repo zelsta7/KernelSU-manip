@@ -191,7 +191,11 @@ DEFINE_KSU_UAPI_CONST(__u8, KSU_UMOUNT_WIPE, 0) /* ignore everything and wipe li
 DEFINE_KSU_UAPI_CONST(__u8, KSU_UMOUNT_ADD, 1) /* add entry (path + flags) */
 DEFINE_KSU_UAPI_CONST(__u8, KSU_UMOUNT_DEL, 2) /* delete entry, strcmp */
 
-// Downstream add mode
+/*
+ * Size queries return the calling task's size_t width (also for compat).
+ * GETLIST modes lack capacity/generation and return EOPNOTSUPP without copying.
+ * They must not be used as a bounded snapshot API. Wipe/add/delete are unchanged.
+ */
 DEFINE_KSU_UAPI_CONST(__u8, KSU_UMOUNT_GETSIZE_LEGACY, 107) // get list size (legacy)
 DEFINE_KSU_UAPI_CONST(__u8, KSU_UMOUNT_GETLIST_LEGACY, 108) // get list (legacy)
 DEFINE_KSU_UAPI_CONST(__u8, KSU_UMOUNT_GETSIZE_NEW, 200) // get list size (new (with flags))

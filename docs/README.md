@@ -16,59 +16,59 @@ multi-manager support, so one kernel image accepts several manager APKs.
 
 ## 🔧 Integration
 
-Run this from the root of your kernel source:
+Select and review an exact corrected commit before integration. `main` is not
+implicitly upgraded by checking out the separate UAPI 7 development worktree.
+Run the downloaded and inspected setup script from the kernel root with that
+explicit commit:
 
 ```sh
-curl -LSs "https://raw.githubusercontent.com/zelsta7/KernelSU-manip/refs/heads/main/kernel/setup.sh" | sh -s main
+sh /path/to/reviewed/kernel/setup.sh <verified-commit>
 ```
 
-This clones the driver tree next to your kernel source (`../KernelSU`), symlinks it to
-`drivers/kernelsu` and adds the `Makefile` / `Kconfig` entries. The kernel tree itself
-stays clean.
+This creates `<kernel-root>/KernelSU`, symlinks `drivers/kernelsu` to its `kernel`
+directory, and edits driver build wiring. It does not update an existing tracked
+copy safely: do not run it over a tracked `drivers/kernelsu` import. For copied
+imports, compare the complete directory against the reviewed source manifest.
 
 Other invocations:
 
 ```sh
 sh setup.sh                 # update to the latest main
-sh setup.sh kazesu          # KazeSU-only tree (UAPI 7)
 sh setup.sh <commit-or-tag> # pin a specific revision
 sh setup.sh --cleanup       # revert everything
 ```
 
 ---
 
-## 🌿 Branches
+## 🌿 Source selection
 
-| branch | purpose | managers accepted |
-|---|---|---|
-| `main` | universal build | KernelSU, KernelSU-Next, BakaSU/ReSukiSU |
-| `kazesu` | KazeSU only | KazeSU (UAPI 7) |
-
-Both branches are the same tree; `kazesu` only narrows which manager is crowned as the
-root manager.
+This UAPI 7 development tree supports only the three signed manager families
+below. Other branches and historical tags can implement different contracts.
+Neither a branch name nor a displayed version proves a copied kernel directory
+contains the selected revision. See [UAPI 7 integration](uapi7-integration.md).
 
 ---
 
 ## ✅ Supported managers
 
-Pick one, whichever you like. Do **not** use spoofed versions — the kernel reports each
-fork's own UAPI level, and a spoofed manager will show bogus compatibility warnings.
+The implemented API is **7** for all three families. A certificate match is not
+an API compatibility test. Do not suppress API mismatch checks or change APK
+version/signature checks to make older release managers appear compatible.
 
 | manager | UAPI reported | version reported |
 |---|---|---|
-| [KernelSU](https://github.com/tiann/KernelSU) | 6 | `v3.3.1-32748` |
-| [KernelSU-Next](https://github.com/KernelSU-Next/KernelSU-Next) | 5 | `v3.4.2-33355` |
-| [BakaSU / ReSukiSU](https://github.com/Baka-SU/BakaSU) | 6 | `v4.2.0-rc3-35307-backslashxx` |
-| [KazeSU](https://github.com/KazeKSU/KernelSU) | 7 | `v1.0.1-35056` (on `kazesu`) |
-| [FinaSU](https://github.com/FinaSU/KernelSU) | — | `v1.7.0-33291` |
-| [SukiSU](https://github.com/SukiSU-Ultra/SukiSU-Ultra) | — | `v3.0.0-35091` |
+| [KernelSU](https://github.com/tiann/KernelSU) | 7 | `v3.3.1-32748` |
+| [KernelSU-Next](https://github.com/KernelSU-Next/KernelSU-Next) | 7 | `v3.4.2-33355` |
+| [BakaSU / ReSukiSU](https://github.com/Baka-SU/BakaSU) | 7 | `v4.2.0-rc3-35307` |
 
-Versions are computed as `KSU_VERSION + <fork>_OFFSET` in `kernel/Makefile`, so bumping
-the KernelSU base moves every fork together. Change an individual `*_OFFSET` only when
-that fork releases a build that needs a different number.
+These inherited version labels identify the configured downstream build, not
+proof that all code or any manager APK matches that upstream revision. They do
+not override the implemented UAPI. The inspected official 32767 APK implements
+7; inspected Next 33355 and Baka 35309 APKs implement 5 and 6 respectively and
+are **not exact-7 compatible**, despite recognized certificates.
 
-The December 11, 2026 [upstream audit](upstream-20261211.md) records source
-revisions, released APKs, signing certificates and API compatibility limits.
+The December 11, 2026 [upstream audit](upstream-20261211.md) is historical and
+describes a different released-manager update, not this corrected UAPI 7 tree.
 
 ---
 
@@ -90,14 +90,10 @@ CONFIG_KSU=y
 CONFIG_KSU_HACK_ARM64_BRANCH_LINK=y
 ```
 
-Both map to hook type **Hookless**. For kprobes-based hooking use
-`CONFIG_KSU_KPROBES_KSUD=y` instead.
-
-- Disable:
-
-```config
-# CONFIG_KPROBES is not set
-```
+Hook queries describe the configured mechanism (`Syscall table`, `ARM64 branch`,
+or `Manual`), not successful runtime installation. This tree does not implement
+tracepoint hooking merely because the kernel supports tracepoints. Do not
+disable unrelated kernel KPROBES support or use an undefined KSU hook option.
 
 - Optional: implant the latest SUSFS into your kernel source
 

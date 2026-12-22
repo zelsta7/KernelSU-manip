@@ -27,6 +27,7 @@ prelude = r'''
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -42,16 +43,18 @@ typedef uint64_t u64;
 #define pr_info(...) ((void)0)
 #define pr_err(...) ((void)0)
 #define IS_ERR(p) (!(p))
+#define PTR_ERR(p) (-errno)
 struct file { int fd; };
 struct fake_dentry { void *d_inode; };
 struct path { struct fake_dentry *dentry; };
 static unsigned int opens, hashes;
+static bool late_started, late_fault_fired;
 static int kern_path(const char *s, int flags, struct path *p) {
     static struct fake_dentry d;
     p->dentry = &d;
-    return access(s, R_OK);
+    return access(s, R_OK) ? -errno : 0;
 }
-static bool inode_is_locked(void *p) { return false; }
+static bool inode_is_locked(void *p) { return getenv("KSU_TEST_LOCKED") != NULL; }
 static void path_put(struct path *p) {}
 static struct file *ksu_filp_open_nonotify(const char *s, int flags) {
     struct file *p = malloc(sizeof(*p));
@@ -62,14 +65,30 @@ static struct file *ksu_filp_open_nonotify(const char *s, int flags) {
     return p;
 }
 static ssize_t kernel_read(struct file *fp, void *buf, size_t n, loff_t *pos) {
+    if (getenv("KSU_TEST_IO")) return -EIO;
+    if (getenv("KSU_TEST_SHORT")) return 0;
+    /* Only inject after recognition, in the final local-ZIP-prefix scan. */
+    const char *fault = getenv("KSU_TEST_LATE");
+    bool header = hashes == 1 && *pos == 0 && n == 30;
+    if (header) late_started = true;
+    bool filename = late_started && n == sizeof("META-INF/MANIFEST.MF") - 1;
+    if (fault && !late_fault_fired &&
+        ((header && !strncmp(fault, "header-", 7)) ||
+         (filename && !strncmp(fault, "filename-", 9)))) {
+        late_fault_fired = true;
+        if (strstr(fault, "error")) return -EIO;
+        if (strstr(fault, "zero")) return 0;
+        if (strstr(fault, "short")) n--;
+    }
     ssize_t got = pread(fp->fd, buf, n, *pos);
     if (got > 0) *pos += got;
-    return got;
+    return got < 0 ? -errno : got;
 }
 static loff_t vfs_llseek(struct file *p, loff_t offset, int mode) { return lseek(p->fd, offset, mode); }
 static int filp_close(struct file *p, int flags) { close(p->fd); free(p); return 0; }
 static int ksu_sha256(const unsigned char *data, unsigned int n, unsigned char *digest) {
     hashes++;
+    if (getenv("KSU_TEST_HASH")) return -ENOMEM;
     return SHA256(data, n, digest) ? 0 : -1;
 }
 static char *bin2hex(char *dst, const void *src, size_t n) {
@@ -83,11 +102,19 @@ main = r'''
 int main(int argc, char **argv) {
     for (int i = 1; i + 1 < argc; i += 2) {
         opens = hashes = 0;
+        late_started = late_fault_fired = false;
         int expected = atoi(argv[i]);
         u8 index = 254;
-        int got = check_v2_signature(argv[i+1], &index) ? index : -1;
+        int status = is_manager_apk(argv[i+1], &index);
+        int got = status > 0 ? index : (status < 0 ? status - 1000 : -1);
         if (got != expected || (expected >= 0 && (opens != 1 || hashes != 1))) {
             fprintf(stderr, "%s: expected %d, got %d, opens=%u hashes=%u\n", argv[i+1], expected, got, opens, hashes);
+            return 1;
+        }
+        if (getenv("KSU_TEST_LATE") &&
+            (!late_fault_fired || opens != 1 || hashes != 1 || status != -EIO || index != 254)) {
+            fprintf(stderr, "late phase not rejected cleanly: fired=%d opens=%u hashes=%u status=%d index=%u\n",
+                    late_fault_fired, opens, hashes, status, index);
             return 1;
         }
     }
@@ -129,7 +156,10 @@ with tempfile.TemporaryDirectory(prefix='manager-apks-', dir='/tmp/opencode') as
         digest = re.search(r'^KSU_EXPECTED_HASH_' + suffix + r' := (.*)$', makefile, re.M)[1]
         program += f'#define EXPECTED_SIZE_{suffix} {size}\n#define EXPECTED_HASH_{suffix} "{digest}"\n'
     program += f'#define EXPECTED_SIZE {cert_size}\n#define EXPECTED_HASH "{cert_hash}"\n'
-    (temp / 'parser.c').write_text(program + parser + main)
+    # Exercise the actual tri-state entrypoint, not just a harness translation.
+    start = source.index('int is_manager_apk(')
+    entrypoint = source[start:source.index('\n}\n', start) + 3]
+    (temp / 'parser.c').write_text(program + parser + entrypoint + main)
     subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-O1', '-g', '-fsanitize=address,undefined',
                     '-fno-omit-frame-pointer', str(temp / 'parser.c'), '-lcrypto', '-o', str(temp / 'parser')], check=True)
     cases = []
@@ -177,5 +207,17 @@ with tempfile.TemporaryDirectory(prefix='manager-apks-', dir='/tmp/opencode') as
     dynamic_env = dict(os.environ, KSU_TEST_DYNAMIC='1')
     subprocess.run([str(temp / 'parser'), '255', str(temp / 'unknown-certificate.apk')],
                    env=dynamic_env, check=True, timeout=30)
+    for variable, expected in [('KSU_TEST_IO', -1005), ('KSU_TEST_SHORT', -1005),
+                               ('KSU_TEST_HASH', -1012), ('KSU_TEST_LOCKED', -1011)]:
+        subprocess.run([str(temp / 'parser'), str(expected), str(next(APK_DIR.glob('BakaSU_*.apk')))],
+                       env=dict(os.environ, **{variable: '1'}), check=True, timeout=30)
+    subprocess.run([str(temp / 'parser'), '-1002', str(temp / 'missing.apk')], check=True, timeout=30)
+    late_cases = [phase + '-' + result for phase in ['header', 'filename']
+                  for result in ['zero', 'short', 'error']]
+    for case in late_cases:
+        subprocess.run([str(temp / 'parser'), '-1005', str(next(APK_DIR.glob('KernelSU_v*.apk')))],
+                       env=dict(os.environ, KSU_TEST_LATE=case), check=True, timeout=30)
     print(json.dumps({'passed': True, 'cases': [{'name': name, 'expected_manager': expected} for name, expected, _ in cases],
-                      'sanitizers': ['address', 'undefined'], 'official_apk_single_open_and_hash': True}, indent=2))
+                      'sanitizers': ['address', 'undefined'], 'official_apk_single_open_and_hash': True,
+                      'late_phase_actual_entrypoint_cases': late_cases,
+                      'transient_errors': ['EIO', 'short-read EIO', 'ENOMEM', 'EAGAIN', 'ENOENT']}, indent=2))

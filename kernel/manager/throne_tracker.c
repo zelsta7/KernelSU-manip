@@ -19,7 +19,7 @@ struct uid_data {
 	char package[KSU_MAX_PACKAGE_NAME];
 };
 
-static void crown_manager(const char *apk_dir, const char *apk,
+static bool crown_manager(const char *apk_dir, const char *apk,
 			  u8 signature_index, struct list_head *uid_data)
 {
 	enum ksu_manager_type type = ksu_manager_type_from_signature_index(signature_index);
@@ -28,7 +28,7 @@ static void crown_manager(const char *apk_dir, const char *apk,
 
 	if (get_pkg_from_apk_dir_path(pkg, apk_dir) < 0) {
 		pr_err("crown_manager: failed to get package name from %s\n", apk_dir);
-		return;
+		return false;
 	}
 
 	list_for_each_entry (np, uid_data, list) {
@@ -38,11 +38,12 @@ static void crown_manager(const char *apk_dir, const char *apk,
 					np->uid, pkg, apk, (int)type);
 			else
 				pr_info("Manager already crowned: uid=%d pkg=%s\n", np->uid, pkg);
-			return;
+			return true;
 		}
 	}
 
 	pr_err("crown_manager: package %s not found in packages.list\n", pkg);
+	return false;
 }
 
 struct data_path {
@@ -57,6 +58,7 @@ struct my_dir_context {
 	char *parent_dir;
 	void *private_data;
 	int depth;
+	bool *complete;
 };
 // https://docs.kernel.org/filesystems/porting.html
 // filldir_t (readdir callbacks) calling conventions have changed. Instead of returning 0 or -E... it returns bool now. false means "no more" (as -E... used to) and true - "keep going" (as 0 in old calling conventions). Rationale: callers never looked at specific -E... values anyway. -> iterate_shared() instances require no changes at all, all filldir_t ones in the tree converted.
@@ -111,6 +113,7 @@ static FILLDIR_RETURN_TYPE my_actor(MY_ACTOR_CTX_ARG, const char *name, int name
 
 	if (snprintf(dirpath, DATA_PATH_LEN, "%s/%.*s", my_ctx->parent_dir, namelen, name) >= DATA_PATH_LEN) {
 		pr_err("Path too long: %s/%.*s\n", my_ctx->parent_dir, namelen, name);
+		*my_ctx->complete = false;
 		return FILLDIR_ACTOR_CONTINUE;
 	}
 
@@ -119,6 +122,7 @@ static FILLDIR_RETURN_TYPE my_actor(MY_ACTOR_CTX_ARG, const char *name, int name
 
 		if (!data) {
 			pr_err("Failed to allocate memory for %s\n", dirpath);
+			*my_ctx->complete = false;
 			return FILLDIR_ACTOR_CONTINUE;
 		}
 
@@ -148,9 +152,10 @@ static FILLDIR_RETURN_TYPE my_actor(MY_ACTOR_CTX_ARG, const char *name, int name
 #define ksu_get_magic(x) ((x)->f_path.dentry->d_inode->i_sb->s_magic)
 #endif
 
-static noinline void search_manager(const char *path, int depth, struct list_head *uid_data)
+static noinline bool search_manager(const char *path, int depth, struct list_head *uid_data)
 {
 	int i;
+	bool complete = true;
 	struct list_head data_path_list;
 	INIT_LIST_HEAD(&data_path_list);
 	unsigned long data_app_magic = 0;
@@ -175,10 +180,12 @@ static noinline void search_manager(const char *path, int depth, struct list_hea
 							.data_path_list = &data_path_list,
 							.parent_dir = pos->dirpath,
 							.private_data = candidate_path,
-							.depth = pos->depth };
+							.depth = pos->depth,
+							.complete = &complete };
 			struct file *file = ksu_filp_open_nonotify(pos->dirpath, O_RDONLY | O_NOFOLLOW | O_NOATIME | O_DIRECTORY);
 			if (IS_ERR(file)) {
 				pr_err("Failed to open directory: %s, err: %ld\n", pos->dirpath, PTR_ERR(file));
+				complete = false;
 				goto skip_iterate;
 			}
 
@@ -188,6 +195,7 @@ static noinline void search_manager(const char *path, int depth, struct list_hea
 					data_app_magic = ksu_get_magic(file);
 					pr_info("%s: dir: %s got magic! 0x%lx\n", __func__, pos->dirpath, data_app_magic);
 				} else {
+					complete = false;
 					filp_close(file, NULL);
 					goto skip_iterate;
 				}
@@ -196,11 +204,15 @@ static noinline void search_manager(const char *path, int depth, struct list_hea
 			if (ksu_get_magic(file) != data_app_magic) {
 				pr_info("%s: skip: %s magic: 0x%lx expected: 0x%lx\n", __func__, pos->dirpath, ksu_get_magic(file), data_app_magic);
 				filp_close(file, NULL);
+				complete = false;
 				goto skip_iterate;
 			}
 
 			candidate_path[0] = 0;
-			iterate_dir(file, &ctx.ctx);
+			/* Actor-stop for base.apk is -EINVAL on old filldir APIs. */
+			int ret = iterate_dir(file, &ctx.ctx);
+			if (ret < 0 && !(ret == -EINVAL && candidate_path[0]))
+				complete = false;
 			filp_close(file, NULL);
 
 			if (!candidate_path[0])
@@ -208,9 +220,13 @@ static noinline void search_manager(const char *path, int depth, struct list_hea
 
 			{
 				u8 signature_index;
-				if (!is_manager_apk(candidate_path, &signature_index))
+				int status = is_manager_apk(candidate_path, &signature_index);
+				if (status < 0)
+					complete = false;
+				if (status <= 0)
 					goto skip_iterate;
-				crown_manager(pos->dirpath, candidate_path, signature_index, uid_data);
+				if (!crown_manager(pos->dirpath, candidate_path, signature_index, uid_data))
+					complete = false;
 			}
 
 		skip_iterate:
@@ -219,6 +235,7 @@ static noinline void search_manager(const char *path, int depth, struct list_hea
 				kfree(pos);
 		}
 	}
+	return complete;
 }
 
 static bool is_uid_exist(uid_t uid, char *package, void *data)
@@ -236,11 +253,58 @@ static bool is_uid_exist(uid_t uid, char *package, void *data)
 	return exist;
 }
 
+/* Read the two identity fields once; never prune using a partial UID list. */
+static int read_package_uids(struct file *fp, struct list_head *uid_list)
+{
+	char buf[KSU_MAX_PACKAGE_NAME + 32];
+	loff_t pos = 0;
+	size_t used = 0;
+	unsigned int spaces = 0;
+	char chr;
+	ssize_t count;
+
+	while ((count = kernel_read(fp, &chr, 1, &pos)) == 1) {
+		if (chr != '\n') {
+			if (spaces < 2) {
+				if (used == sizeof(buf) - 1 || !chr)
+					return -EINVAL;
+				buf[used++] = chr;
+				if (chr == ' ')
+					spaces++;
+			}
+			continue;
+		}
+
+		buf[used] = '\0';
+		char *tmp = buf;
+		char *package = strsep(&tmp, " ");
+		char *uid = strsep(&tmp, " ");
+		u32 res;
+		struct uid_data *data;
+
+		if (!package || !*package || strlen(package) >= KSU_MAX_PACKAGE_NAME ||
+		    !uid || !*uid || kstrtou32(uid, 10, &res))
+			return -EINVAL;
+		data = kzalloc(sizeof(*data), GFP_KERNEL);
+		if (!data)
+			return -ENOMEM;
+		data->uid = res;
+		strscpy(data->package, package, sizeof(data->package));
+		list_add_tail(&data->list, uid_list);
+		used = 0;
+		spaces = 0;
+	}
+	if (count < 0)
+		return count;
+	return used || spaces ? -EINVAL : 0;
+}
+
 static void throne_tracker_fn(unsigned int flags)
 {
 	const char *path = flags & TRACK_THRONE_FROM_RENAMEAT ?
 		SYSTEM_PACKAGES_LIST_PATH ".tmp" : SYSTEM_PACKAGES_LIST_PATH;
 	struct file *fp = filp_open(path, O_RDONLY, 0);
+	struct uid_data *np, *n;
 	if (IS_ERR(fp)) {
 		pr_err("%s: open " SYSTEM_PACKAGES_LIST_PATH " failed: %ld\n", __func__, PTR_ERR(fp));
 		return;
@@ -249,63 +313,24 @@ static void throne_tracker_fn(unsigned int flags)
 	struct list_head uid_list;
 	INIT_LIST_HEAD(&uid_list);
 
-	char chr = 0;
-	loff_t pos = 0;
-	loff_t line_start = 0;
-	char buf[KSU_MAX_PACKAGE_NAME];
-	for (;;) {
-		ssize_t count = kernel_read(fp, &chr, sizeof(chr), &pos);
-		if (count != sizeof(chr))
-			break;
-		if (chr != '\n')
-			continue;
-
-		count = kernel_read(fp, buf, sizeof(buf) - 1, &line_start);
-		if (count <= 0) {
-			break;
-		}
-		buf[count] = '\0';
-
-		struct uid_data *data = kzalloc(sizeof(struct uid_data), GFP_KERNEL);
-		if (!data) {
-			filp_close(fp, 0);
-			goto out;
-		}
-
-		char *tmp = buf;
-		const char *delim = " ";
-		char *package = strsep(&tmp, delim);
-		char *uid = strsep(&tmp, delim);
-		if (!uid || !package) {
-			kfree(data);
-			pr_err("update_uid: package or uid is NULL!\n");
-			break;
-		}
-
-		u32 res;
-		if (kstrtou32(uid, 10, &res)) {
-			kfree(data);
-			pr_err("update_uid: uid parse err\n");
-			break;
-		}
-		data->uid = res;
-		strscpy(data->package, package, sizeof(data->package));
-		list_add_tail(&data->list, &uid_list);
-		// reset line start
-		line_start = pos;
-	}
+	int ret = read_package_uids(fp, &uid_list);
 	filp_close(fp, 0);
+	if (ret) {
+		pr_err("Incomplete packages.list scan: %d\n", ret);
+		goto out;
+	}
 
 	// now update uid list
-	struct uid_data *np;
-	struct uid_data *n;
-
 	if (flags & TRACK_THRONE_PRUNE_ONLY)
 		goto prune;
 
 	pr_info("Searching manager " KSU_PACKAGE_NAME "...\n");
 	ksu_pending_reset();
-	search_manager("/data/app", 2, &uid_list);
+	if (!search_manager("/data/app", 2, &uid_list)) {
+		pr_err("Incomplete manager scan; preserving published managers and profiles\n");
+		ksu_pending_reset();
+		goto out;
+	}
 	ksu_commit_pending();
 	pr_info("Search manager finished, %d manager(s) crowned\n", ksu_manager_count);
 
