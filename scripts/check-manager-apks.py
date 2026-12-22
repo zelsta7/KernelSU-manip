@@ -31,6 +31,7 @@ prelude = r'''
 #include <sys/types.h>
 #include <unistd.h>
 #include <openssl/sha.h>
+typedef uint8_t u8;
 typedef uint32_t u32;
 typedef uint64_t u64;
 #define KERNEL_VERSION(a,b,c) (((a)<<16)|((b)<<8)|(c))
@@ -83,8 +84,9 @@ int main(int argc, char **argv) {
     for (int i = 1; i + 1 < argc; i += 2) {
         opens = hashes = 0;
         int expected = atoi(argv[i]);
-        int got = check_v2_signature(argv[i+1]);
-        if (got != expected || (expected && (opens != 1 || hashes != 1))) {
+        u8 index = 254;
+        int got = check_v2_signature(argv[i+1], &index) ? index : -1;
+        if (got != expected || (expected >= 0 && (opens != 1 || hashes != 1))) {
             fprintf(stderr, "%s: expected %d, got %d, opens=%u hashes=%u\n", argv[i+1], expected, got, opens, hashes);
             return 1;
         }
@@ -119,16 +121,23 @@ def rebuild(data, pairs):
 with tempfile.TemporaryDirectory(prefix='manager-apks-', dir='/tmp/opencode') as temporary:
     temp = Path(temporary)
     program = prelude + '\n' + enum + '\n'
+    identity = (ROOT / 'kernel/manager/manager_identity.h').read_text()
+    program += '\n'.join(line for line in identity.splitlines() if line.startswith('#define KSU_SIGNATURE_INDEX_')) + '\n'
+    program += 'static bool ksu_match_dynamic_manager(unsigned int size, const char *hash, u8 *index) { if (!getenv("KSU_TEST_DYNAMIC")) return false; if (index) *index = KSU_SIGNATURE_INDEX_DYNAMIC_MANAGER; return true; }\n'
+    for suffix in ['BAKASU', 'KSUN']:
+        size = re.search(r'^KSU_EXPECTED_SIZE_' + suffix + r' := (.*)$', makefile, re.M)[1]
+        digest = re.search(r'^KSU_EXPECTED_HASH_' + suffix + r' := (.*)$', makefile, re.M)[1]
+        program += f'#define EXPECTED_SIZE_{suffix} {size}\n#define EXPECTED_HASH_{suffix} "{digest}"\n'
     program += f'#define EXPECTED_SIZE {cert_size}\n#define EXPECTED_HASH "{cert_hash}"\n'
     (temp / 'parser.c').write_text(program + parser + main)
     subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-O1', '-g', '-fsanitize=address,undefined',
                     '-fno-omit-frame-pointer', str(temp / 'parser.c'), '-lcrypto', '-o', str(temp / 'parser')], check=True)
     cases = []
-    for name, expected in [('KernelSU_v*.apk', 6), ('KernelSU_Next_v*.apk', 1), ('ReSukiSU_*.apk', 2)]:
+    for name, expected in [('KernelSU_v*.apk', 1), ('KernelSU_Next_v*.apk', 2), ('BakaSU_*.apk', 0)]:
         files = sorted(APK_DIR.glob(name))
         assert files, name
         cases.extend((path.name, expected, path) for path in files)
-    data = next(APK_DIR.glob('ReSukiSU_*.apk')).read_bytes()
+    data = next(APK_DIR.glob('BakaSU_*.apk')).read_bytes()
     begin, cd, eocd, pairs = blocks(data)
     v2 = pairs[0][1]
     mutations = {
@@ -163,7 +172,10 @@ with tempfile.TemporaryDirectory(prefix='manager-apks-', dir='/tmp/opencode') as
     mutations['unknown-certificate'] = rebuild(data, [(pairs[0][0], changed), *pairs[1:]])
     for name, contents in mutations.items():
         path = temp / (name + '.apk'); path.write_bytes(contents)
-        cases.append((name, 0, path))
+        cases.append((name, -1, path))
     subprocess.run([str(temp / 'parser'), *(arg for _, expected, path in cases for arg in [str(expected), str(path)])], check=True, timeout=30)
+    dynamic_env = dict(os.environ, KSU_TEST_DYNAMIC='1')
+    subprocess.run([str(temp / 'parser'), '255', str(temp / 'unknown-certificate.apk')],
+                   env=dynamic_env, check=True, timeout=30)
     print(json.dumps({'passed': True, 'cases': [{'name': name, 'expected_manager': expected} for name, expected, _ in cases],
                       'sanitizers': ['address', 'undefined'], 'official_apk_single_open_and_hash': True}, indent=2))

@@ -32,9 +32,6 @@ static int do_grant_root(void __user *arg)
 #ifndef KSU_BKSU_UAPI
 #define KSU_BKSU_UAPI KERNEL_SU_UAPI_VERSION
 #endif
-#ifndef KSU_KAZESU_UAPI
-#define KSU_KAZESU_UAPI KERNEL_SU_UAPI_VERSION
-#endif
 
 /*
  * Report the UAPI level of the manager that is asking, not the kernel's own.
@@ -49,8 +46,6 @@ static __u32 ksu_manager_uapi_version(void)
 		return KSU_KSUN_UAPI;
 	case KSU_MANAGER_BKSU:
 		return KSU_BKSU_UAPI;
-	case KSU_MANAGER_KAZESU:
-		return KSU_KAZESU_UAPI;
 	default:
 		return KERNEL_SU_UAPI_VERSION;
 	}
@@ -243,6 +238,14 @@ out:
 		kfree(arr);
 	}
 	return err;
+}
+
+static int do_check_fastbootd(void __user *arg)
+{
+	struct ksu_check_fastbootd_cmd cmd = {
+		.requested = ksu_is_fastbootd_requested(),
+	};
+	return copy_to_user(arg, &cmd, sizeof(cmd)) ? -EFAULT : 0;
 }
 
 static int do_new_get_deny_list(void __user *arg)
@@ -568,7 +571,11 @@ static int do_get_hook_mode(void __user *arg)
 {
 	struct ksu_get_hook_mode_cmd cmd = { 0 };
 
-	strscpy(cmd.mode, ksu_hook_type(), sizeof(cmd.mode));
+#ifdef CONFIG_HAVE_SYSCALL_TRACEPOINTS
+	strscpy(cmd.mode, "Tracepoint", sizeof(cmd.mode));
+#else
+	strscpy(cmd.mode, "Kprobes", sizeof(cmd.mode));
+#endif
 
 	return ksu_copy_to_user(arg, &cmd, sizeof(cmd), "get_hook_mode");
 }
@@ -586,7 +593,7 @@ static int do_get_version_tag(void __user *arg)
 {
 	struct ksu_get_version_tag_cmd cmd = { 0 };
 
-	strscpy(cmd.tag, ksu_get_manager_version_tag(), sizeof(cmd.tag));
+	strscpy(cmd.tag, KERNEL_SU_VERSION_TAG, sizeof(cmd.tag));
 
 	return ksu_copy_to_user(arg, &cmd, sizeof(cmd), "get_version_tag");
 }
@@ -600,41 +607,38 @@ static int do_get_full_version(void __user *arg)
 	return ksu_copy_to_user(arg, &cmd, sizeof(cmd), "get_full_version");
 }
 
-static int do_get_full_version_finasu(void __user *arg)
+static int do_get_kernel_patch_implement(void __user *arg)
 {
-	struct ksu_get_full_version_cmd_legacy cmd = { 0 };
+	struct ksu_get_kernel_patch_implement cmd = { .type = KERNEL_PATCH_NOT_FOUND };
+	return ksu_copy_to_user(arg, &cmd, sizeof(cmd), "get_kernel_patch_implement");
+}
 
-	strscpy(cmd.version_full, ksu_get_manager_version_full(), sizeof(cmd.version_full));
+static int do_dynamic_manager(void __user *arg)
+{
+	struct ksu_dynamic_manager_cmd cmd;
+	int ret;
 
-	return ksu_copy_to_user(arg, &cmd, sizeof(cmd), "get_full_version_finasu");
+	if (copy_from_user(&cmd, arg, sizeof(cmd)))
+		return -EFAULT;
+	ret = ksu_handle_dynamic_manager(&cmd);
+	if (!ret && cmd.operation == DYNAMIC_MANAGER_OP_GET)
+		ret = ksu_copy_to_user(arg, &cmd, sizeof(cmd), "dynamic_manager");
+	return ret;
 }
 
 static int do_get_managers(void __user *arg)
 {
 	struct ksu_get_managers_cmd cmd;
-	struct ksu_manager_entry entry;
-	u16 total, count, i;
+	int ret;
 
 	if (copy_from_user(&cmd, arg, sizeof(cmd))) {
 		pr_err("get_managers: copy_from_user failed\n");
 		return -EFAULT;
 	}
 
-	total = (u16)ksu_manager_count;
-	count = cmd.count < total ? cmd.count : total;
-
-	for (i = 0; i < count; i++) {
-		entry.uid = (u32)ksu_managers[i].uid;
-		entry.signature_index = 0;
-		if (copy_to_user((void __user *)((char __user *)arg + sizeof(cmd)) + i * sizeof(entry),
-				 &entry, sizeof(entry))) {
-			pr_err("get_managers: copy_to_user managers failed\n");
-			return -EFAULT;
-		}
-	}
-
-	cmd.count = count;
-	cmd.total_count = total;
+	ret = ksu_handle_get_managers_cmd(arg, &cmd);
+	if (ret)
+		return ret;
 
 	if (copy_to_user(arg, &cmd, sizeof(cmd))) {
 		pr_err("get_managers: copy_to_user failed\n");
@@ -677,6 +681,46 @@ static int do_nuke_ext4_sysfs(void __user *arg)
 struct list_head mount_list = LIST_HEAD_INIT(mount_list);
 DECLARE_RWSEM(mount_list_lock);
 
+static int ksu_umount_list_getsize(struct ksu_add_try_umount_cmd *cmd, bool legacy)
+{
+	struct mount_entry *entry;
+	size_t size = 0;
+	if (!cmd->arg)
+		return -EFAULT;
+	down_read(&mount_list_lock);
+	list_for_each_entry(entry, &mount_list, list)
+		size += strlen(entry->umountable) + 1 + (legacy ? 0 : sizeof(unsigned int));
+	up_read(&mount_list_lock);
+	return copy_to_user(u64_to_user_ptr(cmd->arg), &size, sizeof(size)) ? -EFAULT : 0;
+}
+
+static int ksu_umount_list_getlist(struct ksu_add_try_umount_cmd *cmd, bool legacy)
+{
+	struct mount_entry *entry;
+	char __user *dst = u64_to_user_ptr(cmd->arg);
+	int ret = 0;
+	if (!dst)
+		return -EFAULT;
+	down_read(&mount_list_lock);
+	list_for_each_entry(entry, &mount_list, list) {
+		size_t len = strlen(entry->umountable) + 1;
+		if (copy_to_user(dst, entry->umountable, len)) {
+			ret = -EFAULT;
+			break;
+		}
+		dst += len;
+		if (!legacy) {
+			if (copy_to_user(dst, &entry->flags, sizeof(entry->flags))) {
+				ret = -EFAULT;
+				break;
+			}
+			dst += sizeof(entry->flags);
+		}
+	}
+	up_read(&mount_list_lock);
+	return ret;
+}
+
 static int add_try_umount(void __user *arg)
 {
 	struct mount_entry *new_entry, *entry, *tmp;
@@ -684,6 +728,12 @@ static int add_try_umount(void __user *arg)
 	char buf[256] = {0};
 
 	if (copy_from_user(&cmd, arg, sizeof cmd))
+		return -EFAULT;
+	if (cmd.mode == KSU_UMOUNT_GETSIZE_LEGACY || cmd.mode == KSU_UMOUNT_GETSIZE_NEW)
+		return ksu_umount_list_getsize(&cmd, cmd.mode == KSU_UMOUNT_GETSIZE_LEGACY);
+	if (cmd.mode == KSU_UMOUNT_GETLIST_LEGACY || cmd.mode == KSU_UMOUNT_GETLIST_NEW)
+		return ksu_umount_list_getlist(&cmd, cmd.mode == KSU_UMOUNT_GETLIST_LEGACY);
+	if (cmd.mode != KSU_UMOUNT_WIPE && !cmd.arg)
 		return -EFAULT;
 
 	switch (cmd.mode) {
@@ -769,54 +819,6 @@ static int add_try_umount(void __user *arg)
 			return 0;
 		}
 
-		// this way userspace can deduce the memory it has to prepare.
-		case KSU_UMOUNT_GETSIZE: {
-			// check for pointer first
-			if (!cmd.arg)
-				return -EFAULT;
-		
-			size_t total_size = 0; // size of list in bytes
-
-			down_read(&mount_list_lock);
-			list_for_each_entry(entry, &mount_list, list) {
-				total_size = total_size + strlen(entry->umountable) + 1; // + 1 for \0
-			}
-			up_read(&mount_list_lock);
-
-			pr_info("cmd_add_try_umount: total_size: %zu\n", total_size);
-			
-			if (copy_to_user((size_t __user *)cmd.arg, &total_size, sizeof(total_size)))
-				return -EFAULT;
-
-			return 0;
-		}
-		
-		// WARNING! this is straight up pointerwalking.
-		// this way we dont need to redefine the ioctl defs.
-		// this also avoids us needing to kmalloc
-		// userspace have to send pointer to memory (malloc/alloca) or pointer to a VLA.
-		case KSU_UMOUNT_GETLIST: {
-			if (!cmd.arg)
-				return -EFAULT;
-			
-			char *user_buf = (char *)cmd.arg;
-
-			down_read(&mount_list_lock);
-			list_for_each_entry(entry, &mount_list, list) {
-				pr_info("cmd_add_try_umount: entry: %s\n", entry->umountable);
-			
-				if (copy_to_user((char __user *)user_buf, entry->umountable, strlen(entry->umountable) + 1 )) {
-					up_read(&mount_list_lock);
-					return -EFAULT;
-				}
-				
-				// walk it! +1 for null terminator
-				user_buf = user_buf + strlen(entry->umountable) + 1;
-			}
-			up_read(&mount_list_lock);
-
-			return 0;
-		}
 
 		default: {
 			pr_err("cmd_add_try_umount: invalid operation %u\n", cmd.mode);
@@ -991,7 +993,11 @@ static const struct ksu_ioctl_cmd_map ksu_ioctl_handlers[] = {
 	{ .cmd = KSU_IOCTL_GET_VERSION_TAG, .name = "GET_VERSION_TAG", .handler = do_get_version_tag, .perm_check = manager_or_root },
 	{ .cmd = KSU_IOCTL_HOOK_TYPE, .name = "HOOK_TYPE", .handler = do_get_hook_type, .perm_check = manager_or_root },
 	{ .cmd = KSU_IOCTL_GET_FULL_VERSION, .name = "GET_FULL_VERSION", .handler = do_get_full_version, .perm_check = always_allow },
-	{ .cmd = KSU_IOCTL_GET_FULL_VERSION_FINASU, .name = "GET_FULL_VERSION_FINASU", .handler = do_get_full_version_finasu, .perm_check = always_allow },
+	{ .cmd = KSU_IOCTL_CHECK_FASTBOOTD, .name = "CHECK_FASTBOOTD", .handler = do_check_fastbootd, .perm_check = only_root },
+	{ .cmd = KSU_IOCTL_GET_UID_POLICY_SNAPSHOT, .name = "GET_UID_POLICY_SNAPSHOT", .handler = ksu_uid_policy_get_snapshot, .perm_check = manager_or_root },
+	{ .cmd = KSU_IOCTL_GET_UID_POLICY_EVENT_FD, .name = "GET_UID_POLICY_EVENT_FD", .handler = ksu_uid_policy_get_event_fd, .perm_check = manager_or_root },
+	{ .cmd = KSU_IOCTL_DYNAMIC_MANAGER, .name = "DYNAMIC_MANAGER", .handler = do_dynamic_manager, .perm_check = manager_or_root },
+	{ .cmd = KSU_IOCTL_GET_KERNEL_PATCH_IMPLEMENT, .name = "GET_KERNEL_PATCH_IMPLEMENT", .handler = do_get_kernel_patch_implement, .perm_check = manager_or_root },
 	{ .cmd = KSU_IOCTL_GET_MANAGERS, .name = "GET_MANAGERS", .handler = do_get_managers, .perm_check = manager_or_root },
 	{ .cmd = 0, .name = NULL, .handler = NULL, .perm_check = NULL } // Sentinel
 };

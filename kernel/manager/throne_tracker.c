@@ -1,35 +1,15 @@
-static DEFINE_MUTEX(throne_tracker_mutex);
-
-struct ksu_manager_slot ksu_managers[KSU_MAX_MANAGERS];
-int ksu_manager_count;
-
-struct ksu_manager_slot ksu_pending_managers[KSU_MAX_MANAGERS];
-int ksu_pending_count;
+DEFINE_MUTEX(throne_tracker_mutex);
 
 #define DATA_PATH_LEN 384 // 384 is enough for /data/app/<package>/base.apk
 
-// extendable manager support
-// Match the package name exactly, or a debug/PR suffix such as `.dev`/`.pr123`.
-#define extra_manager_apk(tgt, name) ({			\
-	static_assert(__builtin_constant_p(name));	\
-	static_assert(DATA_PATH_LEN > sizeof(name));	\
-	(!strncmp(tgt, name, sizeof(name) - 1) &&	\
-	 ((tgt)[sizeof(name) - 1] == '\0' ||		\
-	  (tgt)[sizeof(name) - 1] == '.'));		\
-})
-#define is_kowsu_apk(tgt) extra_manager_apk(tgt, "com.kowx712.supermanager")
-#define is_midorisu_apk(tgt) extra_manager_apk(tgt, "com.midori.supermanager")
-#define is_ksun_apk(tgt) extra_manager_apk(tgt, "com.rifsxd.ksunext")
-#define is_bksu_apk(tgt) extra_manager_apk(tgt, "com.resukisu.resukisu")
-#define is_mambosu_apk(tgt) extra_manager_apk(tgt, "com.rapli.mambosu")
-#define is_finasu_apk(tgt) extra_manager_apk(tgt, "me.yuki.fina")
-#define is_kazesu_apk(tgt) extra_manager_apk(tgt, "com.kazesu.manager")
-#define is_sukisu_apk(tgt) extra_manager_apk(tgt, "com.sukisu.nova")
-#define test_extra_pkgs(tgt) \
-	(is_kowsu_apk(tgt) || is_midorisu_apk(tgt) || \
-	 is_ksun_apk(tgt) || is_bksu_apk(tgt) || \
-	 is_mambosu_apk(tgt) || is_finasu_apk(tgt) || \
-	 is_sukisu_apk(tgt))
+static bool is_supported_manager_package(const char *pkg)
+{
+	return !strcmp(pkg, "me.weishu.kernelsu") ||
+		!strcmp(pkg, "com.rifsxd.ksunext") ||
+		!strcmp(pkg, "com.rifsxd.ksunext.dev") ||
+		!strcmp(pkg, "com.resukisu.resukisu") ||
+		!strcmp(pkg, "com.resukisu.resukisu.dev");
+}
 
 #define SYSTEM_PACKAGES_LIST_PATH "/data/system/packages.list"
 
@@ -40,8 +20,9 @@ struct uid_data {
 };
 
 static void crown_manager(const char *apk_dir, const char *apk,
-			  enum ksu_manager_type type, struct list_head *uid_data)
+			  u8 signature_index, struct list_head *uid_data)
 {
+	enum ksu_manager_type type = ksu_manager_type_from_signature_index(signature_index);
 	char pkg[KSU_MAX_PACKAGE_NAME];
 	struct uid_data *np;
 
@@ -52,7 +33,7 @@ static void crown_manager(const char *apk_dir, const char *apk,
 
 	list_for_each_entry (np, uid_data, list) {
 		if (strncmp(np->package, pkg, KSU_MAX_PACKAGE_NAME) == 0) {
-			if (ksu_pending_add(np->uid, (int)type))
+			if (ksu_pending_add(np->uid, (int)type, signature_index))
 				pr_info("Crowning manager: uid=%d pkg=%s apk=%s type=%d\n",
 					np->uid, pkg, apk, (int)type);
 			else
@@ -98,11 +79,7 @@ static bool maybe_manager_apk_dir(const char *path)
 		return false;
 	}
 
-	if (test_extra_pkgs(pkg))
-		return true;
-
-	// pkg is `<real package>`
-	return strncmp(pkg, KSU_PACKAGE_NAME, sizeof(KSU_PACKAGE_NAME)) == 0;
+	return is_supported_manager_package(pkg);
 }
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(3,19,0)
@@ -230,17 +207,10 @@ static noinline void search_manager(const char *path, int depth, struct list_hea
 				goto skip_iterate;
 
 			{
-				enum ksu_manager_type mtype = ksu_detect_manager_apk(candidate_path);
-
-				pr_info("Found manager base.apk at path: %s, type: %d\n",
-					candidate_path, (int)mtype);
-
-				// Only crown if signature verification pass
-				if (unlikely(mtype == KSU_MANAGER_UNKNOWN))
+				u8 signature_index;
+				if (!is_manager_apk(candidate_path, &signature_index))
 					goto skip_iterate;
-
-				ksu_set_manager_type(mtype);
-				crown_manager(pos->dirpath, candidate_path, mtype, uid_data);
+				crown_manager(pos->dirpath, candidate_path, signature_index, uid_data);
 			}
 
 		skip_iterate:
@@ -266,9 +236,11 @@ static bool is_uid_exist(uid_t uid, char *package, void *data)
 	return exist;
 }
 
-static void throne_tracker_fn(bool prune_only)
+static void throne_tracker_fn(unsigned int flags)
 {
-	struct file *fp = filp_open(SYSTEM_PACKAGES_LIST_PATH, O_RDONLY, 0);
+	const char *path = flags & TRACK_THRONE_FROM_RENAMEAT ?
+		SYSTEM_PACKAGES_LIST_PATH ".tmp" : SYSTEM_PACKAGES_LIST_PATH;
+	struct file *fp = filp_open(path, O_RDONLY, 0);
 	if (IS_ERR(fp)) {
 		pr_err("%s: open " SYSTEM_PACKAGES_LIST_PATH " failed: %ld\n", __func__, PTR_ERR(fp));
 		return;
@@ -328,20 +300,8 @@ static void throne_tracker_fn(bool prune_only)
 	struct uid_data *np;
 	struct uid_data *n;
 
-	if (prune_only)
+	if (flags & TRACK_THRONE_PRUNE_ONLY)
 		goto prune;
-
-	// count installed manager packages
-	int found_count = 0;
-	list_for_each_entry (np, &uid_list, list) {
-		if (test_extra_pkgs(np->package) || strcmp(np->package, KSU_PACKAGE_NAME) == 0)
-			found_count++;
-	}
-
-	if (found_count == 0) {
-		pr_info("manager is uninstalled, invalidate it!\n");
-		ksu_clear_managers();
-	}
 
 	pr_info("Searching manager " KSU_PACKAGE_NAME "...\n");
 	ksu_pending_reset();
@@ -362,62 +322,38 @@ out:
 
 static int throne_tracker_thread(void *data)
 {
-	// now de-void it here
-	bool prune_only = (bool)data;
+	unsigned int flags = (unsigned long)data;
+	const struct cred *saved;
 
-	pr_info("throne_tracker: pid: %d started\n", current->pid);
-
-	guarded_mutex_lock(&throne_tracker_mutex);
-
-test_tmp:
-	if (!is_file_existing("/data/system/packages.list.tmp"))
-		goto test_list;
-
-	if (IS_ENABLED(CONFIG_KSU_DEBUG))
-		pr_info("throne_tracker: rename not finished! retry!\n");
-
-	msleep(20); // yield
-	goto test_tmp;
-
-test_list:
-	if (is_file_stable(SYSTEM_PACKAGES_LIST_PATH))
-		goto start_tt;
-
-	if (IS_ENABLED(CONFIG_KSU_DEBUG))
-		pr_info("throne_tracker: rename not finished! retry!\n");
-
-	msleep(20); // yield
-	goto test_list;	
-
-start_tt:
-	// lessen that window where user opens manager right away, yet its not crowned
-	set_user_nice(current, -10);
-
-	// this in exchange of override creds, we escape this whole thread.
-	escape_to_root_forced();
-	throne_tracker_fn(prune_only);
-
-	pr_info("throne_tracker: pid: %d exit!\n", current->pid);
+	mutex_lock(&throne_tracker_mutex);
+	saved = override_creds(ksu_cred);
+	throne_tracker_fn(flags);
+	revert_creds(saved);
+#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+	susfs_parse_priority_app_strings();
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	susfs_parse_sus_path_app_strings();
+#endif
+	mutex_unlock(&throne_tracker_mutex);
 	return 0;
 }
 
-void track_throne(bool prune_only)
+void track_throne(unsigned int flags)
 {
+	if (flags & TRACK_THRONE_FORCE_SYNCHRONOUS) {
+		throne_tracker_thread((void *)(unsigned long)flags);
+		return;
+	}
 #ifndef CONFIG_KSU_THRONE_TRACKER_ALWAYS_THREADED
-	static void *label = &&first_run;
-	goto *label;
-
-first_run:
-	mutex_lock(&throne_tracker_mutex);
-	throne_tracker_fn(prune_only);
-	mutex_unlock(&throne_tracker_mutex);
-
-	label = &&threaded;
-	return;
-threaded:
+	static atomic_t first_run = ATOMIC_INIT(1);
+	if (atomic_xchg(&first_run, 0)) {
+		throne_tracker_thread((void *)(unsigned long)flags);
+		return;
+	}
 #endif
-	// HACK: force cast prune_only to be a void *
-	kthread_run(throne_tracker_thread, (void *)prune_only, "kthread");
+	if (IS_ERR(kthread_run(throne_tracker_thread, (void *)(unsigned long)flags, "ksu_tracker")))
+		pr_err("Unable to start manager tracker\n");
 }
 
 void __init ksu_throne_tracker_init()

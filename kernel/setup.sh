@@ -1,7 +1,7 @@
 #!/bin/sh
-# xxKSU integration helper for non-GKI kernel trees.
+# KernelSU integration helper for non-GKI kernel trees.
 #
-#   sh setup.sh              # clone/update the xxKSU tree and hook it into this kernel source
+#   sh setup.sh              # clone/update the KernelSU tree and hook it into this kernel source
 #   sh setup.sh <ref>        # same, but check out <ref> (branch, tag or commit) instead of main
 #   sh setup.sh --cleanup    # revert everything this script did
 #
@@ -18,14 +18,13 @@ display_usage() {
     cat <<EOF
 Usage: $0 [--cleanup | <commit-or-tag>] [-h]
 
-  (no args)         Clone or update xxKSU and integrate it into this kernel source.
+  (no args)         Clone or update KernelSU and integrate it into this kernel source.
   <commit-or-tag>   Same, but check out the given ref instead of '$REPO_BRANCH'.
   --cleanup         Revert the Makefile/Kconfig edits and remove the clone.
   -h, --help        Show this help.
 
 Repository: $REPO_URL
-Branch:     $REPO_BRANCH   (universal: KernelSU / KernelSU-Next / BakaSU / KazeSU)
-            kazesu         (KazeSU only, UAPI 7)
+Branch:     $REPO_BRANCH   (KernelSU / KernelSU-Next / BakaSU, UAPI 7)
 EOF
 }
 
@@ -67,10 +66,10 @@ perform_cleanup() {
     fi
 }
 
-# Sets up or updates the xxKSU driver tree
+# Sets up or updates the KernelSU driver tree
 setup_kernelsu() {
     ref="${1:-$REPO_BRANCH}"
-    echo "[+] Setting up xxKSU from $REPO_URL ($ref)..."
+    echo "[+] Setting up KernelSU from $REPO_URL ($ref)..."
 
     if [ -d "$SRC_PATH/.git" ]; then
         git -C "$SRC_PATH" remote set-url origin "$REPO_URL"
