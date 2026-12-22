@@ -145,13 +145,13 @@ def rebuild(data, pairs):
     struct.pack_into('<I', result, eocd + delta + 16, cd + delta)
     return result
 
-with tempfile.TemporaryDirectory(prefix='manager-apks-', dir='/tmp/opencode') as temporary:
+with tempfile.TemporaryDirectory(prefix='manager-apks-', dir=os.environ.get('TMPDIR', '/tmp/opencode')) as temporary:
     temp = Path(temporary)
     program = prelude + '\n' + enum + '\n'
     identity = (ROOT / 'kernel/manager/manager_identity.h').read_text()
     program += '\n'.join(line for line in identity.splitlines() if line.startswith('#define KSU_SIGNATURE_INDEX_')) + '\n'
     program += 'static bool ksu_match_dynamic_manager(unsigned int size, const char *hash, u8 *index) { if (!getenv("KSU_TEST_DYNAMIC")) return false; if (index) *index = KSU_SIGNATURE_INDEX_DYNAMIC_MANAGER; return true; }\n'
-    for suffix in ['BAKASU', 'KSUN']:
+    for suffix in ['BAKASU', 'KSUN', 'KAZESU']:
         size = re.search(r'^KSU_EXPECTED_SIZE_' + suffix + r' := (.*)$', makefile, re.M)[1]
         digest = re.search(r'^KSU_EXPECTED_HASH_' + suffix + r' := (.*)$', makefile, re.M)[1]
         program += f'#define EXPECTED_SIZE_{suffix} {size}\n#define EXPECTED_HASH_{suffix} "{digest}"\n'
@@ -163,7 +163,8 @@ with tempfile.TemporaryDirectory(prefix='manager-apks-', dir='/tmp/opencode') as
     subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-O1', '-g', '-fsanitize=address,undefined',
                     '-fno-omit-frame-pointer', str(temp / 'parser.c'), '-lcrypto', '-o', str(temp / 'parser')], check=True)
     cases = []
-    for name, expected in [('KernelSU_v*.apk', 1), ('KernelSU_Next_v*.apk', 2), ('BakaSU_*.apk', 0)]:
+    for name, expected in [('KernelSU_v*.apk', 1), ('KernelSU_Next_v*.apk', 2), ('BakaSU_*.apk', 0),
+                           ('KazeSU_*.apk', 3)]:
         files = sorted(APK_DIR.glob(name))
         assert files, name
         cases.extend((path.name, expected, path) for path in files)
@@ -200,6 +201,16 @@ with tempfile.TemporaryDirectory(prefix='manager-apks-', dir='/tmp/opencode') as
     certificate = signed + 4 + digests_len + 8
     changed[certificate + 20] ^= 1
     mutations['unknown-certificate'] = rebuild(data, [(pairs[0][0], changed), *pairs[1:]])
+    kaze_data = next(APK_DIR.glob('KazeSU_*.apk')).read_bytes()
+    _, _, _, kaze_pairs = blocks(kaze_data)
+    kaze_v2_index = next(i for i, (kind, _) in enumerate(kaze_pairs) if kind == 0x7109871a)
+    kind, value = kaze_pairs[kaze_v2_index]
+    changed = bytearray(value)
+    digests_len = struct.unpack_from('<I', changed, 12)[0]
+    certificate = 12 + 4 + digests_len + 8
+    changed[certificate + 20] ^= 1
+    kaze_pairs[kaze_v2_index] = (kind, changed)
+    mutations['kazesu-unknown-certificate'] = rebuild(kaze_data, kaze_pairs)
     for name, contents in mutations.items():
         path = temp / (name + '.apk'); path.write_bytes(contents)
         cases.append((name, -1, path))

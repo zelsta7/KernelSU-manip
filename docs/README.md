@@ -42,9 +42,10 @@ sh setup.sh --cleanup       # revert everything
 
 ## 🌿 Source selection
 
-The current release validation targets official KernelSU 32767 and BakaSU 35341.
-Next API-5 compatibility is deferred by user decision. Kaze compatibility is a
-separate review, not established by this Baka package check.
+The current release validation targets official KernelSU 32767, BakaSU 35341
+and KazeSU 35418 for their common root/module/profile operations.
+Next API-5 compatibility is deferred by user decision. Kaze-specific stealth,
+extensions, spoofing and guard-module features are not implemented by enrollment.
 Other branches and historical tags can implement different contracts.
 Neither a branch name nor a displayed version proves a copied kernel directory
 contains the selected revision. See [UAPI 7 integration](uapi7-integration.md).
@@ -62,6 +63,7 @@ version/signature checks to make older release managers appear compatible.
 | [KernelSU](https://github.com/tiann/KernelSU) | 7 | `v3.3.1-32748` |
 | [KernelSU-Next](https://github.com/KernelSU-Next/KernelSU-Next) | 7 | `v3.4.2-33355` |
 | [BakaSU / ReSukiSU](https://github.com/Baka-SU/BakaSU) | 7 | `v4.2.0-rc3-35307` |
+| [KazeSU](https://github.com/KazeSU/KazeSU) | 7 | Actual core `v3.3.1-32748`, not a Kaze build claim |
 
 These inherited version labels identify the configured downstream build, not
 proof that all code or any manager APK matches that upstream revision. They do
@@ -70,7 +72,10 @@ APKs implement **7**. Baka35341's actual applicationId is still
 `com.resukisu.resukisu`, already allowed; `org.bakasu.bakasu` is its JNI/code
 namespace, not its installed package ID. Its unchanged APK passes the existing
 Baka certificate matcher. No package/certificate trust expansion or backend
-version-label bump is needed. Runtime validation remains required.
+version-label bump is needed for Baka. Kaze v1.0.2 **35418** also reports API7
+in its actual release JNI. Its exact `com.kazesu.manager` package and verified
+release signer are enrolled together as distinct signature index3. Other
+package/signer pairings reject. Runtime validation remains required for all three.
 
 Older Baka35309 implements 6; Next33355 implements 5. Neither is an exact-7
 client. Next compatibility is **deferred**, with no API-5 selector retained.

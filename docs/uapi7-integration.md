@@ -26,8 +26,9 @@ are not relaxed by this integration.
   package-to-UID data do not publish a partial list or prune profiles. Explicit
   malformed/unsupported/untrusted APKs still reject. Retry on a later boot or
   package event; preservation on I/O failure is not permission to trust a new APK.
-- Dynamic-manager commands retain the five official package-name restrictions.
-  Custom-package dynamic registration is not supported here; it must not be
+- Dynamic-manager commands retain the existing package-name restrictions.
+  Kaze's exact package additionally requires its pinned built-in certificate,
+  not a dynamic certificate. Custom-package dynamic registration is not supported here; it must not be
   treated as working because SET succeeds. There is no certificate bypass.
 - Hook strings describe build configuration only; this driver does not assert
   hook-ready/tracepoint flag bits it cannot attest. Version-tag queries select
@@ -44,7 +45,7 @@ Locally inspected signed APKs: official KernelSU 32767 and latest BakaSU v1.0.0
 35341 return UAPI **7**. Baka35341's actual manifest applicationId is
 `com.resukisu.resukisu`, matching the release tag's default applicationId and
 the existing exact package filter. `org.bakasu.bakasu` is its code/JNI namespace,
-not this APK's package identity. No new package or certificate was added.
+not this APK's package identity. No Baka package or certificate was added.
 The actual APK SHA-256 is
 `5c6bcda2f965bdefbdbb80ed4e9ebe0999c8619985beef4aee1c37bc4932a8da`;
 release source tag v1.0.0 is `5a0e8dd6cbfe62690d8060a3c3e98d35fe686eac`.
@@ -54,9 +55,37 @@ to match a manager UI. Live pointer-only GETLIST stays unsupported as above.
 
 Older Next33355 returns 5; Baka35309 returns 6. They remain recognition tests,
 not compatible UAPI-7 clients. **Next API-5 compatibility is deferred by user
-decision**; no per-family API-5 selector is retained. Kaze is a separate review,
-not a claim established by this Baka check.
+decision**; no per-family API-5 selector is retained.
 No manager was rebuilt, re-signed or installed for this kernel correction.
+
+## KazeSU v1.0.2 standard compatibility
+
+The official ARM64 release APK `KazeSU_v1.0.2_35418-arm64-v8a-release.apk`
+has SHA-256 `afce744ec8ad4b528431155d437a9cab5973c2da1b5e1143af2e8072c1b89248`.
+Android apksigner verifies its single v2 signer. Its actual manifest package is
+`com.kazesu.manager`; its certificate is 1308 bytes with SHA-256
+`d91ed440459ff575f9bbdb0b294f8d679b1591a37538aafcf1d0073da5dbe968`.
+That exact package/certificate pair is recognized as distinct manager signature
+index 3; neither another built-in/dynamic certificate on that package nor the
+Kaze certificate on another package may crown a manager. Existing manager
+certificate/package handling is otherwise unchanged; no development alias is added.
+
+Pinned release source tag v1.0.2 is
+`6b9209f5d76b38c5f91ac28fa151c9736ec0da09`. The actual release JNI reports UAPI7,
+matching its ksud's strict equality gate and the implemented common contract.
+Standard root, module and v4 profile operations use the existing implementation;
+Kaze gets the actual core version/tag, not a claimed Kaze build version. Event4
+services retains the first-call return1/subsequent-call return0 behavior.
+
+Fork API numbers alone do not establish equivalence: Kaze uses one-byte
+`STEALTH_GET=0x80014b17` and `STEALTH_SET=0x40014b18`, unlike local nr23 fastbootd
+and nr24 UID snapshot. Dispatch must compare complete command words. Both Kaze
+stealth commands remain `-ENOTTY`; the release disables the unsupported toggle
+and its ksud status prints `unsupported`. Kaze-only extension commands and
+feature16 mount hiding remain unsupported as well. No readiness, stealth success,
+API check bypass or global API override is introduced. Safe pointer-only GETLIST
+failure remains unchanged. Host checks do not establish on-device compatibility
+or support for Kaze-specific extras.
 
 Available source references with matching UAPI 7 headers:
 

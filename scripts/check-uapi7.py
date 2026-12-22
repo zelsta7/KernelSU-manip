@@ -128,6 +128,7 @@ source += noincludes(read('kernel/manager/manager.c'))
 source += 'static DEFINE_MUTEX(throne_tracker_mutex);\n#define TRACK_THRONE_FORCE_SYNCHRONOUS 4\nstatic int scans;static unsigned int scan_flags;static void track_throne(unsigned int f){scans++;scan_flags=f;}\n'
 source += noincludes(read('kernel/feature/dynamic_manager.c'))
 source += body(read('kernel/manager/throne_tracker.c'), 'is_supported_manager_package')
+source += body(read('kernel/manager/throne_tracker.c'), 'manager_package_matches_signature')
 source += 'static bool allow_shell;static struct non_root_profile default_non_root_profile={true};\n'
 source += allow[allow.index('static inline bool forbid_system_uid'):allow.index('static bool profile_valid')]
 source += '''
@@ -214,8 +215,15 @@ static void test_dynamic(void){
  assert(!is_supported_manager_package("example.custom.manager"));assert(is_supported_manager_package("com.resukisu.resukisu"));
  assert(is_supported_manager_package("com.resukisu.resukisu.dev"));
  /* Baka35341 keeps its applicationId; its org.bakasu JNI namespace is not one. */
- assert(!is_supported_manager_package("org.bakasu.bakasu"));
- assert(!is_supported_manager_package("com.resukisu.resukisu.evil"));
+  assert(!is_supported_manager_package("org.bakasu.bakasu"));
+  assert(!is_supported_manager_package("com.resukisu.resukisu.evil"));
+  assert(is_supported_manager_package("com.kazesu.manager"));
+  assert(!is_supported_manager_package("com.kazesu.manager.dev"));
+  assert(!is_supported_manager_package("com.kazesu.manager.evil"));
+  for(int i=0;i<256;i++)assert(manager_package_matches_signature("com.kazesu.manager",i)==(i==KSU_SIGNATURE_INDEX_KAZESU));
+  assert(!manager_package_matches_signature("me.weishu.kernelsu",KSU_SIGNATURE_INDEX_KAZESU));
+  assert(!manager_package_matches_signature("com.resukisu.resukisu",KSU_SIGNATURE_INDEX_KAZESU));
+  assert(!manager_package_matches_signature("com.rifsxd.ksunext",KSU_SIGNATURE_INDEX_KAZESU));
  char digest[65];memset(digest,'a',64);digest[64]=0;u8 index=0;
  assert(ksu_match_dynamic_manager(768,digest,&index)&&index==255);assert(!ksu_match_dynamic_manager(769,digest,&index));
  ksu_add_manager_with_signature(10001,1,1);ksu_add_manager_with_signature(10002,0,255);
@@ -243,13 +251,17 @@ static void test_dispatch(void){
  struct file f={0};caller_uid=12345;unsigned commands[]={KSU_IOCTL_GET_UID_POLICY_SNAPSHOT,KSU_IOCTL_GET_UID_POLICY_EVENT_FD,KSU_IOCTL_DYNAMIC_MANAGER,KSU_IOCTL_GET_MANAGERS,KSU_IOCTL_GET_KERNEL_PATCH_IMPLEMENT,KSU_IOCTL_CHECK_FASTBOOTD,KSU_IOCTL_ADD_TRY_UMOUNT};
  for(int i=0;i<7;i++)assert(ksu_supercall_handle_ioctl(&f,commands[i],NULL)==-EPERM);
  session=true;for(int i=0;i<7;i++)assert(ksu_supercall_handle_ioctl(&f,commands[i],NULL)==-EPERM);session=false;
- assert(ksu_supercall_handle_ioctl(&f,KSU_IOCTL_GET_UID_POLICY_SNAPSHOT^0x10000,NULL)==-ENOTTY);
+  assert(ksu_supercall_handle_ioctl(&f,KSU_IOCTL_GET_UID_POLICY_SNAPSHOT^0x10000,NULL)==-ENOTTY);
+  assert(ksu_supercall_handle_ioctl(&f,_IOR('K',23,u8),NULL)==-ENOTTY);
+  assert(ksu_supercall_handle_ioctl(&f,_IOW('K',24,u8),NULL)==-ENOTTY);
  assert(ksu_supercall_handle_ioctl(&f,_IOR('K',29,char[64]),NULL)==-ENOTTY);
  ksu_add_manager_with_signature(caller_uid,1,1);
  assert(ksu_supercall_handle_ioctl(&f,KSU_IOCTL_GET_UID_POLICY_SNAPSHOT,NULL)==-EFAULT);
  assert(ksu_supercall_handle_ioctl(&f,KSU_IOCTL_DYNAMIC_MANAGER,NULL)==-EFAULT);
  assert(ksu_supercall_handle_ioctl(&f,KSU_IOCTL_CHECK_FASTBOOTD,NULL)==-EPERM);
- caller_uid=0;assert(ksu_supercall_handle_ioctl(&f,KSU_IOCTL_CHECK_FASTBOOTD,NULL)==73);
+  caller_uid=0;assert(ksu_supercall_handle_ioctl(&f,KSU_IOCTL_CHECK_FASTBOOTD,NULL)==73);
+  assert(ksu_supercall_handle_ioctl(&f,_IOR('K',23,u8),NULL)==-ENOTTY);
+  assert(ksu_supercall_handle_ioctl(&f,_IOW('K',24,u8),NULL)==-ENOTTY);
  real_sid=0;load_perm=1;assert(!require_load_policy_perm());real_sid=9;assert(require_load_policy_perm());load_perm=0;assert(!require_load_policy_perm());
  ksu_unregister_all_manager();puts("PASS actual dispatcher negative permissions/session/exact-command/real-AVC predicate");
 }
@@ -326,5 +338,9 @@ print('PASS actual public/kernel ABI values, ARM32/64 equality, four compiler ta
 tracker_test = ROOT / 'scripts/uapi7-tracker-host.h'
 tracker = read('kernel/manager/throne_tracker.c')
 prefix, suffix = tracker_test.read_text().split('/* ACTUAL_TRACKER */')
+prefix += '\n'.join(line for line in read('kernel/manager/manager_identity.h').splitlines()
+                    if line.startswith('#define KSU_SIGNATURE_INDEX_')) + '\n'
+prefix += re.search(r'enum ksu_manager_type \{.*?\};', read('kernel/manager/apk_sign.h'), re.S)[0] + '\n'
+prefix += body(read('kernel/manager/apk_sign.c'), 'ksu_manager_type_from_signature_index')
 host('tracker', prefix + tracker[:tracker.index('static int throne_tracker_thread')] + suffix)
 print('Artifacts:', OUT)

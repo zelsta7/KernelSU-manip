@@ -41,11 +41,9 @@ static void*kzalloc(size_t n,int flags){if(fail_allocation)return NULL;void*p=ca
 static void kfree(void*p){if(p){live_allocations--;free(p);}}
 static int strscpy(char*d,const char*s,size_t n){size_t l=strlen(s),c=l<n?l:n-1;memcpy(d,s,c);d[c]=0;return l<n?(int)l:-E2BIG;}
 static int kstrtou32(const char*s,int base,u32*out){char*e;errno=0;unsigned long n=strtoul(s,&e,base);if(errno||!s[0]||*e||s[0]=='-'||n>UINT32_MAX)return -EINVAL;*out=n;return 0;}
-enum ksu_manager_type {KSU_MANAGER_OFFICIAL=1};
-static enum ksu_manager_type ksu_manager_type_from_signature_index(u8 i){return KSU_MANAGER_OFFICIAL;}
-static int pending_count,ksu_manager_count=1,commits,prunes;
+static int pending_count,ksu_manager_count=1,commits,prunes,pending_type,pending_index;
 static void ksu_pending_reset(void){pending_count=0;}
-static bool ksu_pending_add(u32 uid,int type,u8 index){pending_count++;return true;}
+static bool ksu_pending_add(u32 uid,int type,u8 index){pending_count++;pending_type=type;pending_index=index;return true;}
 static void ksu_commit_pending(void){ksu_manager_count=pending_count;commits++;}
 static int get_pkg_from_apk_dir_path(char*p,const char*s){const char*a=strrchr(s,'/');if(!a)return -1;const char*b=strchr(++a,'-');if(!b||b-a>=256)return -1;memcpy(p,a,b-a);p[b-a]=0;return 0;}
 struct dir_context {int(*actor)(struct dir_context*,const char*,int,loff_t,u64,unsigned);};
@@ -53,7 +51,7 @@ struct super_block {unsigned long s_magic;};
 struct fake_inode {struct super_block*i_sb;};
 struct file {const char*data;size_t length;int kind;struct fake_inode*f_inode;};
 static const char*packages="me.weishu.kernelsu 10001 0 /data/user/0/me.weishu.kernelsu default\n";
-static int fail_open,fail_read,fail_iterate,apk_status=1,custom_package,empty_directory;
+static int fail_open,fail_read,fail_iterate,apk_status=1,apk_index=1,custom_package,empty_directory;
 static const char*manager_dir="me.weishu.kernelsu-test";
 static bool allocation_during_iterate;
 static struct super_block sb={0xf2f52010};static struct fake_inode inode={&sb};
@@ -63,12 +61,25 @@ static struct file*ksu_filp_open_nonotify(const char*p,int flags){if(fail_open==
 static ssize_t kernel_read(struct file*f,void*b,size_t n,loff_t*p){if(fail_read&&*p>=fail_read)return -EIO;if(*p>=f->length)return 0;if(n>f->length-*p)n=f->length-*p;memcpy(b,f->data+*p,n);*p+=n;return n;}
 static int filp_close(struct file*f,void*flags){return 0;}
 static int iterate_dir(struct file*f,struct dir_context*c){if(fail_iterate)return -EIO;if(empty_directory)return 0;const char*n=f->kind==1?(custom_package?"example.custom.manager-test":manager_dir):"base.apk";if(allocation_during_iterate)fail_allocation=1;int ret=c->actor(c,n,strlen(n),0,0,f->kind==1?DT_DIR:DT_REG);fail_allocation=0;(void)ret;return 0;}
-static int is_manager_apk(char*p,u8*i){*i=1;return apk_status;}
+static int is_manager_apk(char*p,u8*i){*i=apk_index;return apk_status;}
 static void ksu_prune_allowlist(bool(*valid)(uid_t,char*,void*),void*p){prunes++;}
 /* ACTUAL_TRACKER */
-static void reset(void){packages="me.weishu.kernelsu 10001 0 /data/user/0/me.weishu.kernelsu default\n";fail_open=fail_read=fail_iterate=fail_allocation=0;apk_status=1;empty_directory=custom_package=0;allocation_during_iterate=false;ksu_manager_count=1;pending_count=commits=prunes=0;assert(!live_allocations);}
+static void reset(void){packages="me.weishu.kernelsu 10001 0 /data/user/0/me.weishu.kernelsu default\n";fail_open=fail_read=fail_iterate=fail_allocation=0;apk_status=apk_index=1;empty_directory=custom_package=0;allocation_during_iterate=false;ksu_manager_count=1;pending_count=commits=prunes=0;assert(!live_allocations);}
 static void preserved(void){throne_tracker_fn(0);assert(ksu_manager_count==1&&!commits&&!prunes&&!live_allocations);}
 int main(void){
+ assert(ksu_manager_type_from_signature_index(KSU_SIGNATURE_INDEX_KAZESU)==KSU_MANAGER_KAZESU);
+ for(int i=0;i<256;i++){
+  reset();manager_dir="com.kazesu.manager-release";packages="com.kazesu.manager 10003 0\n";apk_index=i;
+  throne_tracker_fn(0);assert(commits==1&&ksu_manager_count==(i==KSU_SIGNATURE_INDEX_KAZESU));
+  if(i==KSU_SIGNATURE_INDEX_KAZESU)assert(pending_type==KSU_MANAGER_KAZESU&&pending_index==i);
+ }
+ const char*dirs[]={"me.weishu.kernelsu-release","com.resukisu.resukisu-release","com.rifsxd.ksunext-release"};
+ const char*pkgs[]={"me.weishu.kernelsu 10001 0\n","com.resukisu.resukisu 10002 0\n","com.rifsxd.ksunext 10004 0\n"};
+ const int indices[]={KSU_SIGNATURE_INDEX_OFFICIAL,KSU_SIGNATURE_INDEX_BAKASU,KSU_SIGNATURE_INDEX_KSUN};
+ for(int i=0;i<3;i++){
+  reset();manager_dir=dirs[i];packages=pkgs[i];apk_index=indices[i];throne_tracker_fn(0);assert(commits==1&&ksu_manager_count==1);
+  reset();manager_dir=dirs[i];packages=pkgs[i];apk_index=KSU_SIGNATURE_INDEX_KAZESU;throne_tracker_fn(0);assert(commits==1&&!ksu_manager_count);
+ }
  reset();manager_dir="com.resukisu.resukisu-release";packages="com.resukisu.resukisu 10002 0 /data/user/0/com.resukisu.resukisu default\n";
  throne_tracker_fn(0);assert(ksu_manager_count==1&&commits==1&&prunes==1&&!live_allocations);
  reset();packages="com.resukisu.resukisu 10002 0\n";apk_status=0;throne_tracker_fn(0);assert(!ksu_manager_count&&commits==1);
