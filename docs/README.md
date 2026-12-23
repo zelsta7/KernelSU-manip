@@ -62,7 +62,7 @@ version/signature checks to make older release managers appear compatible.
 |---|---|---|
 | [KernelSU](https://github.com/tiann/KernelSU) | 7 | `v3.3.1-32748` |
 | [KernelSU-Next](https://github.com/KernelSU-Next/KernelSU-Next) | 7 | `v3.4.2-33355` |
-| [BakaSU / ReSukiSU](https://github.com/Baka-SU/BakaSU) | 7 | `v4.2.0-rc3-35307` |
+| [BakaSU / ReSukiSU](https://github.com/Baka-SU/BakaSU) | 7 | `v4.2.0-rc3-35350` (downstream label; see [integration notes](adbroot-integration.md)) |
 | [KazeSU](https://github.com/KazeSU/KazeSU) | 7 | Actual core `v3.3.1-32748`, not a Kaze build claim |
 
 These inherited version labels identify the configured downstream build, not
